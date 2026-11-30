@@ -1991,6 +1991,17 @@
                 RAI.renderAmbiguous(data);
                 return;
             }
+            if (!resp.ok && data.master_offer) {
+                // On the master list: not an error, just one tap away (the tray above has the button).
+                RAI.beep(true);
+                const o = data.master_offer;
+                RAI.renderScanResult(`<div class="bg-blue-50 border border-blue-200 text-blue-900 rounded-lg p-4">
+                    <div class="font-semibold">${RAI.esc(o.sku)} isn’t on your list yet, but it is on ${RAI.esc(RAI.dist())}’s master list.</div>
+                    <div class="text-sm mt-1">Press <b>Add to my list</b> above (${o.price != null ? '$' + Number(o.price).toFixed(2) : 'price on request'}), then scan it again.</div>
+                </div>`);
+                RAI.noteScanIssue(data);
+                return;
+            }
             if (!resp.ok) {
                 RAI.beep(true);
                 RAI.renderScanResult(`<div class="bg-red-50 border border-red-200 text-red-700 rounded-lg p-4">
