@@ -392,18 +392,44 @@ router.get('/:slug/locations', requireCompanyAuth, async (req, res) => {
 // ------------------------------------------------------------
 // Cart
 //
-// One shared cart per customer account (company_id), not per login -- see
-// migrations/043_shared_cart.sql for why. Only product_id and quantity are
-// stored; the client re-prices each line itself from the product/promotion
-// data it already has, exactly like the catalogue view does, so nothing
-// here can disagree with what checkout will actually charge.
+// One cart per SHOP (company_id + location_id) -- see
+// migrations/076_cart_per_shop.sql. It used to be one per company (043),
+// which for a customer with many shops on one shared access code meant every
+// shop read and checked out the same cart. People at the same shop still
+// share one cart. Only product_id and quantity are stored; the client
+// re-prices each line, and checkout re-prices everything on the server.
 // ------------------------------------------------------------
+
+/**
+ * Which shop's cart this request is about.
+ *   - a login tied to one shop: always that shop, whatever the request says
+ *   - otherwise: the shop chosen at sign-in, sent as X-Location-Id (or
+ *     ?location_id), which must be an active shop of this company
+ * Returns the id, or null after replying 400.
+ */
+async function cartShop(req, res) {
+    const own = req.companyUser && req.companyUser.location_id;
+    const asked = own || req.get('x-location-id') || (req.query && req.query.location_id) || null;
+    if (!asked || !isValidUUID(String(asked))) {
+        res.status(400).json({ error: 'Choose your shop first: sign out and sign back in, then pick your location.', code: 'cart_needs_location' });
+        return null;
+    }
+    const { data: loc } = await supabaseAdmin.from('company_locations')
+        .select('id, is_active').eq('id', String(asked)).eq('company_id', req.company.id).maybeSingle();
+    if (!loc || loc.is_active === false) {
+        res.status(400).json({ error: 'That shop is not on this account. Sign out and sign back in, then pick your location.', code: 'cart_needs_location' });
+        return null;
+    }
+    return loc.id;
+}
 
 /**
  * GET /api/store/:slug/cart
  */
 router.get('/:slug/cart', requireCompanyAuth, async (req, res) => {
     try {
+        const shop = await cartShop(req, res);
+        if (!shop) return;
         // Product fields come back joined, not just product_id -- the
         // storefront's product list is paginated/filtered, so a cart line
         // for a product that is not on the currently loaded page would
@@ -412,6 +438,7 @@ router.get('/:slug/cart', requireCompanyAuth, async (req, res) => {
             .from('cart_items')
             .select('product_id, quantity, added_by_name, updated_at, products(name, brand, sku, price, price_on_request)')
             .eq('company_id', req.company.id)
+            .eq('location_id', shop)
             .order('created_at', { ascending: true });
         if (error) throw error;
 
@@ -430,7 +457,7 @@ router.get('/:slug/cart', requireCompanyAuth, async (req, res) => {
                 price: i.products.price,
                 price_on_request: i.products.price_on_request === true
             }));
-        res.json({ items });
+        res.json({ items, location_id: shop });
     } catch (err) {
         console.error('[Storefront] GET cart failed:', err);
         res.status(500).json({ error: 'Could not load your cart.' });
@@ -448,6 +475,8 @@ router.post('/:slug/cart/items', requireCompanyAuth, async (req, res) => {
         if (!product_id || !isValidUUID(product_id)) {
             return res.status(400).json({ error: 'Invalid product.' });
         }
+        const shop = await cartShop(req, res);
+        if (!shop) return;
 
         const { data: product } = await supabaseAdmin
             .from('products').select('id').eq('id', product_id).eq('company_id', req.company.id).maybeSingle();
@@ -458,7 +487,7 @@ router.post('/:slug/cart/items', requireCompanyAuth, async (req, res) => {
 
         const { data: existing } = await supabaseAdmin
             .from('cart_items').select('id, quantity')
-            .eq('company_id', req.company.id).eq('product_id', product_id).maybeSingle();
+            .eq('company_id', req.company.id).eq('location_id', shop).eq('product_id', product_id).maybeSingle();
 
         let row, error;
         if (existing) {
@@ -476,7 +505,7 @@ router.post('/:slug/cart/items', requireCompanyAuth, async (req, res) => {
             ({ data: row, error } = await supabaseAdmin
                 .from('cart_items')
                 .insert({
-                    company_id: req.company.id, product_id, quantity: 1,
+                    company_id: req.company.id, location_id: shop, product_id, quantity: 1,
                     added_by_user_id: addedByUserId, added_by_name: addedByName
                 })
                 .select('product_id, quantity, added_by_name, updated_at')
@@ -500,10 +529,12 @@ router.put('/:slug/cart/items/:productId', requireCompanyAuth, async (req, res) 
         const { productId } = req.params;
         if (!isValidUUID(productId)) return res.status(400).json({ error: 'Invalid product.' });
         const quantity = parseInt(sanitizeObject(req.body).quantity, 10);
+        const shop = await cartShop(req, res);
+        if (!shop) return;
 
         if (!Number.isFinite(quantity) || quantity <= 0) {
             const { error } = await supabaseAdmin
-                .from('cart_items').delete().eq('company_id', req.company.id).eq('product_id', productId);
+                .from('cart_items').delete().eq('company_id', req.company.id).eq('location_id', shop).eq('product_id', productId);
             if (error) throw error;
             return res.json({ removed: true });
         }
@@ -516,15 +547,15 @@ router.put('/:slug/cart/items/:productId', requireCompanyAuth, async (req, res) 
         const addedByName = req.companyUser ? req.companyUser.name : null;
         const addedByUserId = req.companyUser ? req.companyUser.id : null;
 
-        const { data: row, error } = await supabaseAdmin
-            .from('cart_items')
-            .upsert({
-                company_id: req.company.id, product_id: productId, quantity,
-                added_by_user_id: addedByUserId, added_by_name: addedByName,
-                updated_at: new Date().toISOString()
-            }, { onConflict: 'company_id,product_id' })
-            .select('product_id, quantity, added_by_name, updated_at')
-            .single();
+        const { data: existing } = await supabaseAdmin
+            .from('cart_items').select('id')
+            .eq('company_id', req.company.id).eq('location_id', shop).eq('product_id', productId).maybeSingle();
+        const patch = { quantity, added_by_user_id: addedByUserId, added_by_name: addedByName, updated_at: new Date().toISOString() };
+        const { data: row, error } = existing
+            ? await supabaseAdmin.from('cart_items').update(patch).eq('id', existing.id)
+                .select('product_id, quantity, added_by_name, updated_at').single()
+            : await supabaseAdmin.from('cart_items').insert({ company_id: req.company.id, location_id: shop, product_id: productId, ...patch })
+                .select('product_id, quantity, added_by_name, updated_at').single();
         if (error) throw error;
         res.json({ item: row });
     } catch (err) {
@@ -541,8 +572,10 @@ router.delete('/:slug/cart/items/:productId', requireCompanyAuth, async (req, re
     try {
         const { productId } = req.params;
         if (!isValidUUID(productId)) return res.status(400).json({ error: 'Invalid product.' });
+        const shop = await cartShop(req, res);
+        if (!shop) return;
         const { error } = await supabaseAdmin
-            .from('cart_items').delete().eq('company_id', req.company.id).eq('product_id', productId);
+            .from('cart_items').delete().eq('company_id', req.company.id).eq('location_id', shop).eq('product_id', productId);
         if (error) throw error;
         res.json({ removed: true });
     } catch (err) {
@@ -553,14 +586,16 @@ router.delete('/:slug/cart/items/:productId', requireCompanyAuth, async (req, re
 
 /**
  * DELETE /api/store/:slug/cart
- * Clears the whole cart (after a successful order) or, with a
+ * Clears this shop's cart (after a successful order) or, with a
  * `product_ids` array, just the selected lines (the bulk "Delete
- * Selected" action).
+ * Selected" action). Never touches another shop's cart.
  */
 router.delete('/:slug/cart', requireCompanyAuth, async (req, res) => {
     try {
         const { product_ids } = sanitizeObject(req.body || {});
-        let query = supabaseAdmin.from('cart_items').delete().eq('company_id', req.company.id);
+        const shop = await cartShop(req, res);
+        if (!shop) return;
+        let query = supabaseAdmin.from('cart_items').delete().eq('company_id', req.company.id).eq('location_id', shop);
         if (Array.isArray(product_ids) && product_ids.length) {
             const validIds = product_ids.filter(isValidUUID);
             if (!validIds.length) return res.status(400).json({ error: 'No valid product ids given.' });

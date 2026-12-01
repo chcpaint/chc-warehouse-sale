@@ -107,6 +107,11 @@ create table item_library (
     list_price numeric, source text not null default 'master_import', source_ref text,
     imported_at timestamptz not null default now(), notes text,
     constraint item_library_sku_key_unique unique (sku_key));
+-- Individual shop logins (predate the migrations here), for 043's cart.
+create table company_users (
+    id uuid primary key default gen_random_uuid(),
+    company_id uuid not null references companies(id) on delete cascade,
+    email text, name text, role text, location_id uuid references company_locations(id) on delete set null);
 create table orders (
     id uuid primary key default gen_random_uuid(),
     company_id uuid references companies(id) on delete cascade,

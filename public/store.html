@@ -4080,6 +4080,9 @@
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${state.token}`,
+                // The shop chosen at sign-in: the cart is per shop (migration 076),
+                // so two shops on one account never share or check out each other's cart.
+                ...(state.location && state.location.id ? { 'X-Location-Id': state.location.id } : {}),
                 ...(options.headers || {})
             }
         });

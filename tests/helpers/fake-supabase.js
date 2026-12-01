@@ -299,7 +299,9 @@ const KNOWN_COLUMNS = {
     // deliberately not a column here.
     cart_items: new Set([
         'id', 'company_id', 'product_id', 'quantity', 'added_by_user_id', 'added_by_name',
-        'created_at', 'updated_at'
+        'created_at', 'updated_at',
+        // Migration 076: one cart per shop.
+        'location_id'
     ])
 };
 

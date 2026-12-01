@@ -1,5 +1,5 @@
 /**
- * tests/cart.test.js
+ * tests/cart.test.js -- now one cart per shop (migration 076)
  *
  * The shared storefront cart (migrations/043_shared_cart.sql). A customer
  * reported the bug this exists to close: one staff member built a cart,
@@ -103,6 +103,12 @@ const PAINT     = '55555555-5555-4555-8555-555555555557';
 const OTHER_PROD = '55555555-5555-4555-8555-555555555559';
 const EHSAN     = '22222222-2222-4222-8222-222222222221';
 const TEAMMATE  = '22222222-2222-4222-8222-222222222222';
+const SHOP_A    = '33333333-3333-4333-8333-33333333333a';
+const SHOP_B    = '33333333-3333-4333-8333-33333333333b';
+const SHOP_CLOSED = '33333333-3333-4333-8333-33333333333c';
+const OTHER_SHOP = '33333333-3333-4333-8333-33333333333d';
+// The shop chosen at sign-in, sent by the store as X-Location-Id on every call.
+let shop = null;
 
 function reset() {
     fake = createFakeSupabase({
@@ -117,8 +123,15 @@ function reset() {
               category: 'Colour', price: 180.75, price_on_request: false, is_active: true },
             { id: OTHER_PROD, company_id: OTHER_CO, sku: 'X-1', name: 'Someone else\'s product',
               brand: 'PPG', category: 'Colour', price: 99, price_on_request: false, is_active: true }
+        ],
+        company_locations: [
+            { id: SHOP_A, company_id: CO, name: 'Armstrong', is_active: true },
+            { id: SHOP_B, company_id: CO, name: 'Toronto Downtown', is_active: true },
+            { id: SHOP_CLOSED, company_id: CO, name: 'Closed shop', is_active: false },
+            { id: OTHER_SHOP, company_id: OTHER_CO, name: 'Someone else\'s shop', is_active: true }
         ]
     });
+    shop = SHOP_A;
     authCompany = { id: CO, name: 'Test Shop', slug: 'test' };
     authCompanyUser = { id: EHSAN, name: 'Ehsan', email: 'ehsan@example.invalid', role: 'member', location_id: null };
 }
@@ -126,6 +139,7 @@ function reset() {
 function app() {
     const a = express();
     a.use(express.json());
+    a.use((req, res, next) => { if (shop && !req.headers['x-location-id']) req.headers['x-location-id'] = shop; next(); });
     a.use('/api/store', storefront);
     return a;
 }
@@ -304,4 +318,80 @@ test('the cart requires an authenticated company like every other storefront rou
     authCompany = null;
     const res = await request(app()).get(BASE);
     assert.equal(res.status, 401);
+});
+
+// ------------------------------------------------------------------
+// One cart per SHOP (migration 076). The bug: Assured's shops share one
+// access code, and with one cart per company Armstrong checked out
+// Toronto Downtown's lines.
+// ------------------------------------------------------------------
+
+test('THE ASSURED BUG: two shops on one account never see each other\'s cart', async () => {
+    reset();
+    authCompanyUser = null;               // the shared access code, as Assured uses it
+    shop = SHOP_B;                        // Toronto Downtown builds a cart
+    await request(app()).post(`${BASE}/items`).send({ product_id: PAINT });
+    await request(app()).post(`${BASE}/items`).send({ product_id: PAINT });
+    shop = SHOP_A;                        // Armstrong signs in on its own computer
+    let res = await request(app()).get(BASE);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.items, [], 'Armstrong sees an empty cart, not Toronto\'s');
+    await request(app()).post(`${BASE}/items`).send({ product_id: DISC });
+    res = await request(app()).get(BASE);
+    assert.deepEqual(res.body.items.map(i => i.product_id), [DISC]);
+    shop = SHOP_B;
+    res = await request(app()).get(BASE);
+    assert.deepEqual(res.body.items.map(i => [i.product_id, i.quantity]), [[PAINT, 2]], 'Toronto\'s cart is untouched');
+});
+
+test('checking out (clearing) one shop\'s cart leaves every other shop\'s cart alone', async () => {
+    reset();
+    shop = SHOP_A; await request(app()).post(`${BASE}/items`).send({ product_id: DISC });
+    shop = SHOP_B; await request(app()).post(`${BASE}/items`).send({ product_id: PAINT });
+    shop = SHOP_A;
+    const del = await request(app()).delete(BASE);
+    assert.equal(del.status, 200);
+    assert.deepEqual((await request(app()).get(BASE)).body.items, []);
+    shop = SHOP_B;
+    assert.equal((await request(app()).get(BASE)).body.items.length, 1);
+});
+
+test('the same product can sit in two shops\' carts at different quantities', async () => {
+    reset();
+    shop = SHOP_A; await request(app()).put(`${BASE}/items/${DISC}`).send({ quantity: 3 });
+    shop = SHOP_B; await request(app()).put(`${BASE}/items/${DISC}`).send({ quantity: 7 });
+    shop = SHOP_A; assert.equal((await request(app()).get(BASE)).body.items[0].quantity, 3);
+    shop = SHOP_B; assert.equal((await request(app()).get(BASE)).body.items[0].quantity, 7);
+    assert.equal(fake.db.cart_items.length, 2);
+});
+
+test('a login tied to one shop always uses that shop\'s cart, whatever the request says', async () => {
+    reset();
+    authCompanyUser = { id: TEAMMATE, name: 'Toronto person', email: 't@example.invalid', role: 'member', location_id: SHOP_B };
+    shop = SHOP_A;   // tries to reach Armstrong's cart
+    await request(app()).post(`${BASE}/items`).send({ product_id: DISC });
+    assert.equal(fake.db.cart_items[0].location_id, SHOP_B);
+    authCompanyUser = null;
+    shop = SHOP_A;
+    assert.deepEqual((await request(app()).get(BASE)).body.items, []);
+});
+
+test('no shop, a closed shop, or another company\'s shop: the cart refuses rather than guess', async () => {
+    reset();
+    for (const s of [null, 'not-a-uuid', SHOP_CLOSED, OTHER_SHOP]) {
+        shop = s;
+        const g = await request(app()).get(BASE).set('x-location-id', s || '');
+        assert.equal(g.status, 400, String(s));
+        assert.equal(g.body.code, 'cart_needs_location');
+        const p = await request(app()).post(`${BASE}/items`).set('x-location-id', s || '').send({ product_id: DISC });
+        assert.equal(p.status, 400);
+    }
+    assert.equal(fake.db.cart_items.length, 0);
+});
+
+test('cart lines saved before carts were per shop are not shown to any shop', async () => {
+    reset();
+    fake.db.cart_items.push({ id: 'legacy', company_id: CO, location_id: null, product_id: PAINT, quantity: 4, created_at: new Date().toISOString() });
+    shop = SHOP_A;
+    assert.deepEqual((await request(app()).get(BASE)).body.items, []);
 });
