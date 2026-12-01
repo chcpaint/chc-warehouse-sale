@@ -1144,6 +1144,7 @@
                                     <span class="hidden sm:inline text-blue-300">&rarr;</span>
                                     <span><span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-600 text-white text-xs font-bold mr-1">3</span> <b>Mark Paid &amp; Close</b> &mdash; when payment is received</span>
                                 </div>
+                                <p class="text-xs text-blue-800 mt-1.5"><i class="fas fa-file-invoice-dollar text-amber-500 mr-1"></i>Customers set up for <b>separate PPG and Sundries invoices</b> (Order emails) get an upload button for each; an order with both shows as needing an invoice until both are in.</p>
                                 <p class="text-xs text-blue-800 mt-1.5"><i class="fas fa-truck-ramp-box text-orange-500 mr-1"></i>Shipped partially with a backorder? The order also needs a <b>follow-up invoice</b> for the backordered items &mdash; it shows as &ldquo;Needs Follow-up Invoice&rdquo; until you upload it.</p>
                             </div>
                         </div>
@@ -7500,6 +7501,10 @@
                     <input type="checkbox" id="er-attach" class="mt-0.5 w-4 h-4" ${d.attach_invoice ? 'checked' : ''}>
                     <span><b>Attach invoices to the customer's email</b><br><span class="text-xs text-gray-500">When an invoice (or follow-up invoice) is uploaded, this customer's people get the file with the email. Off: they get a link to sign in and download it. CHC branch staff always get the notice only.</span></span>
                 </label>
+                <label class="mt-3 flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+                    <input type="checkbox" id="er-split" class="mt-0.5 w-4 h-4" ${d.split_invoices ? 'checked' : ''}>
+                    <span><b>Separate PPG and Sundries invoices</b><br><span class="text-xs text-gray-500">For customers with different discounts or rebates on each. Staff choose PPG or Sundries when they upload, and an order with both gets two invoices. The order shows as needing an invoice until both are in. Off: one invoice per order.</span></span>
+                </label>
                 <div class="mt-3 flex gap-2"><button onclick="saveCompanyEmails()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-semibold">Save</button>
                 <button onclick="erToggle('company')" class="px-4 py-1.5 rounded-lg text-sm bg-white border border-gray-300">Cancel</button></div>
             </div>` : `
@@ -7507,6 +7512,7 @@
                 <div class="flex items-center justify-between gap-2 mb-2"><p class="font-semibold text-gray-800">Company recipients <span class="text-xs font-normal text-gray-400">(copied on every order, from every shop)</span></p>${erEditBtn('company')}</div>
                 <ul class="rounded-lg bg-white px-3 py-1">${erList(companyItems) || '<li class="py-2 text-sm text-gray-500">None.</li>'}</ul>
                 <p class="mt-2 text-xs ${d.attach_invoice ? 'text-green-700' : 'text-gray-500'}"><i class="fas fa-file-invoice mr-1"></i>Invoices: ${d.attach_invoice ? 'the file is attached to the customer\'s email' : 'the customer gets a link to sign in and download (no attachment)'}</p>
+                <p class="mt-1 text-xs ${d.split_invoices ? 'text-green-700' : 'text-gray-500'}"><i class="fas fa-file-invoice-dollar mr-1"></i>${d.split_invoices ? 'PPG and Sundries are invoiced separately (two invoices when an order has both)' : 'One invoice per order (PPG and Sundries together)'}</p>
             </div>`;
 
         const cards = (d.locations || []).map(l => {
@@ -7621,6 +7627,8 @@
             const attachEl = document.getElementById('er-attach');
             const cfg = { manager_emails: managers };
             if (attachEl) cfg.attach_invoice = attachEl.checked;
+            const splitEl = document.getElementById('er-split');
+            if (splitEl) cfg.split_invoices = splitEl.checked;
             const resp = await adminFetch(`/companies/${erCompanyId}`, { method: 'PUT', body: JSON.stringify({ contact_email: contact || null, email_config: cfg }) });
             const d = await resp.json();
             if (!resp.ok) { alert(d.error || 'Failed to save.'); return; }
@@ -9620,6 +9628,7 @@
     function orderStage(o) {
         if (o.status === 'cancelled') return { n: 0, key: 'cancelled', label: 'Cancelled', color: 'bg-red-100 text-red-700 border-red-200' };
         if (o.status === 'closed' || o.payment_status === 'paid') return { n: 3, key: 'closed', label: 'Paid & Closed', color: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+        if (o.invoice_filename && splitMissing(o).length) return { n: 2, key: 'need_split', label: `Needs ${splitMissing(o).map(g => SPLIT_LABEL[g]).join(' and ')} Invoice`, color: 'bg-amber-100 text-amber-800 border-amber-200' };
         if (o.invoice_filename && followupOwed(o)) return { n: 2, key: 'need_followup', label: 'Needs Follow-up Invoice', color: 'bg-orange-100 text-orange-800 border-orange-300' };
         if (o.invoice_filename) return { n: 2, key: 'invoiced', label: 'Awaiting Payment', color: 'bg-blue-100 text-blue-800 border-blue-200' };
         return { n: 1, key: 'need_invoice', label: 'Needs Invoice', color: 'bg-amber-100 text-amber-800 border-amber-200' };
@@ -9629,7 +9638,29 @@
     // the backordered items, until one is uploaded or staff say none is needed.
     function followupOwed(o) { return !!(o && o.followup_invoice_due && !o.followup_invoice_filename); }
     // Both "needs an invoice" stages live under the one Needs Invoice tab.
-    function needsInvoiceStage(o) { const k = orderStage(o).key; return k === 'need_invoice' || k === 'need_followup'; }
+    function needsInvoiceStage(o) { const k = orderStage(o).key; return k === 'need_invoice' || k === 'need_followup' || k === 'need_split'; }
+
+    // Separate PPG and Sundries invoices (customer setting, migration 074). The
+    // server adds o.invoice_split = { on, groups, uploaded, missing } for those
+    // customers: which halves the order holds, and which still need an invoice.
+    const SPLIT_LABEL = { ppg: 'PPG', sundries: 'Sundries' };
+    function splitOn(o) { return !!(o && o.invoice_split && o.invoice_split.on); }
+    function splitMissing(o) { return splitOn(o) && o.status !== 'cancelled' && o.status !== 'closed' ? (o.invoice_split.missing || []) : []; }
+    // The halves to offer for this order's upload: the ones it holds, else both.
+    function splitChoices(o) { const g = (o.invoice_split && o.invoice_split.groups) || []; return g.length ? g : ['ppg', 'sundries']; }
+    function splitUploadBtn(o, g, pulse) {
+        return `<button onclick="uploadInvoice('${o.id}','${o.company_id}', false, '${g}')" class="inline-flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-white px-3 py-1.5 rounded-lg text-xs font-semibold ${pulse ? 'animate-pulse-slow' : ''}" title="Upload the ${SPLIT_LABEL[g]} invoice for this order"><i class="fas fa-file-upload"></i> Upload ${SPLIT_LABEL[g]} Invoice</button>`;
+    }
+    // View / replace buttons for each invoice on file, labelled by half.
+    function splitFileBtns(o, withReplace) {
+        const one = (which, g) => {
+            const lab = SPLIT_LABEL[g] || '';
+            return `<button onclick="viewInvoice('${o.id}','${o.company_id}', false, ${which === 'split' ? "'split'" : 'null'})" class="text-blue-600 hover:text-blue-800 text-xs" title="View the ${lab ? lab + ' ' : ''}invoice"><i class="fas fa-eye"></i>${lab ? ' ' + lab : ''}</button>`
+                + (withReplace && g ? `<button onclick="uploadInvoice('${o.id}','${o.company_id}', false, '${g}')" class="text-gray-400 hover:text-blue-600 text-xs" title="Replace the ${lab} invoice"><i class="fas fa-rotate"></i></button>` : '');
+        };
+        return [o.invoice_filename ? one('main', o.invoice_group) : '', o.split_invoice_filename ? one('split', o.split_invoice_group) : '']
+            .filter(Boolean).join('<span class="text-gray-300">|</span>');
+    }
 
     // 3-segment mini progress bar (Ordered -> Invoiced -> Paid).
     function stageBar(st) {
@@ -9666,7 +9697,8 @@
         const st = orderStage(o);
         const hasInvoice = !!o.invoice_filename;
         const statusOpts = ORDER_STATUS_OPTIONS;
-        const invMeta = hasInvoice ? `<div class="text-xs text-gray-400 mt-1" title="${esc(o.invoice_filename)}"><i class="fas fa-file-invoice-dollar text-emerald-500 mr-1"></i>${o.invoice_uploaded_at ? new Date(o.invoice_uploaded_at).toLocaleDateString() : 'uploaded'}</div>` : '';
+        const invMeta = hasInvoice ? `<div class="text-xs text-gray-400 mt-1" title="${esc(o.invoice_filename)}"><i class="fas fa-file-invoice-dollar text-emerald-500 mr-1"></i>${SPLIT_LABEL[o.invoice_group] ? SPLIT_LABEL[o.invoice_group] + ' invoice ' : ''}${o.invoice_uploaded_at ? new Date(o.invoice_uploaded_at).toLocaleDateString() : 'uploaded'}</div>` : '';
+        const splitMeta = o.split_invoice_filename ? `<div class="text-xs text-gray-400 mt-0.5" title="${esc(o.split_invoice_filename)}"><i class="fas fa-file-invoice-dollar text-emerald-500 mr-1"></i>${SPLIT_LABEL[o.split_invoice_group] || 'Second'} invoice ${o.split_invoice_uploaded_at ? new Date(o.split_invoice_uploaded_at).toLocaleDateString() : 'uploaded'}</div>` : '';
         const fuItems = (o.followup_invoice_items || []).map(i => `${i.quantity} &times; ${esc(i.name)}`).join(', ');
         const fuMeta = o.followup_invoice_filename
             ? `<div class="text-xs text-gray-400 mt-0.5" title="${esc(o.followup_invoice_filename)}"><i class="fas fa-file-invoice-dollar text-orange-500 mr-1"></i>Follow-up invoice ${o.followup_invoice_uploaded_at ? new Date(o.followup_invoice_uploaded_at).toLocaleDateString() : 'uploaded'}</div>`
@@ -9677,8 +9709,16 @@
 
         // Context-aware action buttons per stage.
         let actions = '';
-        if (st.key === 'need_invoice') {
+        if (st.key === 'need_invoice' && splitOn(o)) {
+            // One button per half the order holds (both when it holds both).
+            actions = `<div class="flex flex-col items-end gap-1.5">${splitChoices(o).map(g => splitUploadBtn(o, g, true)).join('')}</div>`;
+        } else if (st.key === 'need_invoice') {
             actions = `<button onclick="uploadInvoice('${o.id}','${o.company_id}')" class="inline-flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-white px-3 py-1.5 rounded-lg text-xs font-semibold animate-pulse-slow" title="Upload the invoice for this order"><i class="fas fa-file-upload"></i> Upload Invoice</button>`;
+        } else if (st.key === 'need_split') {
+            actions = `<div class="flex items-center justify-end gap-2">
+                ${splitFileBtns(o, true)}
+                ${splitMissing(o).map(g => splitUploadBtn(o, g, true)).join('')}
+            </div>`;
         } else if (st.key === 'need_followup') {
             actions = `<div class="flex items-center justify-end gap-2">
                 <button onclick="viewInvoice('${o.id}','${o.company_id}')" class="text-blue-600 hover:text-blue-800 text-xs" title="View the first invoice"><i class="fas fa-eye"></i></button>
@@ -9687,8 +9727,8 @@
             <div class="mt-1"><button onclick="waiveFollowupInvoice('${o.id}','${o.company_id}','${esc(o.order_number)}')" class="text-xs text-gray-400 hover:text-gray-700 underline" title="For example, the backorder was cancelled">Follow-up invoice not needed</button></div>`;
         } else if (st.key === 'invoiced') {
             actions = `<div class="flex items-center justify-end gap-2">
-                <button onclick="viewInvoice('${o.id}','${o.company_id}')" class="text-blue-600 hover:text-blue-800 text-xs" title="View uploaded invoice"><i class="fas fa-eye"></i></button>
-                <button onclick="uploadInvoice('${o.id}','${o.company_id}')" class="text-gray-400 hover:text-blue-600 text-xs" title="Replace invoice"><i class="fas fa-rotate"></i></button>
+                ${splitOn(o) || o.split_invoice_filename ? splitFileBtns(o, true) : `<button onclick="viewInvoice('${o.id}','${o.company_id}')" class="text-blue-600 hover:text-blue-800 text-xs" title="View uploaded invoice"><i class="fas fa-eye"></i></button>
+                <button onclick="uploadInvoice('${o.id}','${o.company_id}')" class="text-gray-400 hover:text-blue-600 text-xs" title="Replace invoice"><i class="fas fa-rotate"></i></button>`}
                 ${o.followup_invoice_filename ? `<span class="text-gray-300">|</span>
                 <button onclick="viewInvoice('${o.id}','${o.company_id}', true)" class="text-orange-600 hover:text-orange-800 text-xs" title="View the follow-up invoice"><i class="fas fa-eye"></i><sup>2</sup></button>
                 <button onclick="uploadInvoice('${o.id}','${o.company_id}', true)" class="text-gray-400 hover:text-orange-600 text-xs" title="Replace the follow-up invoice"><i class="fas fa-rotate"></i><sup>2</sup></button>` : ''}
@@ -9696,7 +9736,7 @@
             </div>`;
         } else if (st.key === 'closed') {
             actions = `<div class="flex items-center justify-end gap-2">
-                ${hasInvoice ? `<button onclick="viewInvoice('${o.id}','${o.company_id}')" class="text-blue-600 hover:text-blue-800 text-xs" title="View invoice"><i class="fas fa-eye"></i></button>` : ''}
+                ${o.split_invoice_filename ? splitFileBtns(o, false) : hasInvoice ? `<button onclick="viewInvoice('${o.id}','${o.company_id}')" class="text-blue-600 hover:text-blue-800 text-xs" title="View invoice"><i class="fas fa-eye"></i></button>` : ''}
                 ${o.followup_invoice_filename ? `<button onclick="viewInvoice('${o.id}','${o.company_id}', true)" class="text-orange-600 hover:text-orange-800 text-xs" title="View the follow-up invoice"><i class="fas fa-eye"></i><sup>2</sup></button>` : ''}
                 <span class="text-emerald-600 text-xs font-semibold"><i class="fas fa-check-circle"></i> Paid${o.closed_at ? ' ' + new Date(o.closed_at).toLocaleDateString() : ''}</span>
             </div>`;
@@ -9729,6 +9769,7 @@
                         <i class="fas fa-pen mr-0.5"></i>${o.backorder_items.length} item${o.backorder_items.length === 1 ? '' : 's'} short
                     </button>` : ''}` : ''}
                     ${invMeta}
+                    ${splitMeta}
                     ${fuMeta}
                 </td>
                 <td class="px-4 py-3 text-sm text-gray-500 align-top">${new Date(o.created_at).toLocaleDateString()}</td>
@@ -9786,19 +9827,24 @@
 
     // followup === true uploads the SECOND invoice, for the backordered items
     // of a partial shipment. It never replaces the first invoice.
-    function uploadInvoice(orderId, companyId, followup) {
+    // group ('ppg' | 'sundries') names the half when the customer has separate
+    // PPG and Sundries invoices; uploading the same half again replaces it.
+    function uploadInvoice(orderId, companyId, followup, group) {
         const input = document.createElement('input');
         input.type = 'file'; input.accept = '.pdf,.png,.jpg,.jpeg';
         input.onchange = async () => {
             if (!input.files[0]) return;
             const fd = new FormData(); fd.append('invoice', input.files[0]);
+            if (group && !followup) fd.append('group', group);
             try {
                 const resp = await adminFetchRaw(`/companies/${companyId}/orders/${orderId}/${followup ? 'followup-invoice' : 'invoice'}`, { method: 'POST', body: fd });
                 const d = await resp.json();
                 if (!resp.ok) { alert(d.error || 'Upload failed.'); return; }
                 alert(followup
                     ? 'Follow-up invoice uploaded and recipients notified by email.\n\nWhen payment is received, use "Mark Paid & Close" to finish the order.'
-                    : 'Step 2 complete — invoice uploaded and recipients notified by email.\n\nWhen payment is received, use "Mark Paid & Close" to finish the order.');
+                    : group
+                        ? `${SPLIT_LABEL[group]} invoice uploaded and recipients notified by email.\n\nIf the order also has ${group === 'ppg' ? 'sundries' : 'PPG paint lines'}, it shows as needing that invoice until it is uploaded.`
+                        : 'Step 2 complete — invoice uploaded and recipients notified by email.\n\nWhen payment is received, use "Mark Paid & Close" to finish the order.');
                 loadAdminOrders();
             } catch (err) { alert('Upload failed.'); }
         };
@@ -10327,9 +10373,10 @@
     }
 
     // Open a short-lived signed link to view/verify the uploaded invoice.
-    async function viewInvoice(orderId, companyId, followup) {
+    // which === 'split' opens the other half's invoice (separate PPG and Sundries invoices).
+    async function viewInvoice(orderId, companyId, followup, which) {
         try {
-            const resp = await adminFetch(`/companies/${companyId}/orders/${orderId}/${followup ? 'followup-invoice' : 'invoice'}`);
+            const resp = await adminFetch(`/companies/${companyId}/orders/${orderId}/${followup ? 'followup-invoice' : 'invoice' + (which === 'split' ? '?which=split' : '')}`);
             const d = await resp.json();
             if (!resp.ok || !d.url) { alert(d.error || 'No invoice available for this order.'); return; }
             window.open(d.url, '_blank');

@@ -52,6 +52,9 @@ const KNOWN_COLUMNS = {
         'followup_invoice_due', 'followup_invoice_items', 'followup_invoice_path', 'followup_invoice_filename',
         'followup_invoice_uploaded_at', 'followup_invoice_uploaded_by',
         'followup_invoice_waived_at', 'followup_invoice_waived_by', 'followup_invoice_waived_note',
+        // Migration 074: separate PPG and Sundries invoices.
+        'invoice_group', 'split_invoice_group', 'split_invoice_path', 'split_invoice_filename',
+        'split_invoice_uploaded_at', 'split_invoice_uploaded_by',
         'closed_at', 'closed_by',
         'po_source', 'po_normalized', 'placed_by_user_id',
         // Migration 066: set by trigger from the company.

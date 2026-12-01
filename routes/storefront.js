@@ -1164,8 +1164,13 @@ router.get('/:slug/orders', requireCompanyAuth, async (req, res) => {
             if (ownLocation) q = q.eq('location_id', ownLocation);
             return q.order('created_at', { ascending: false }).limit(50);
         };
-        // fuel_surcharge / fee_lines arrive with migration 047; until then history reads without them.
-        let { data: orders, error } = await readHistory(historyCols + ', fuel_surcharge, fee_lines');
+        // fuel_surcharge / fee_lines arrive with migration 047, and the separate
+        // PPG / Sundries invoice columns with 074; until then history reads without them.
+        const splitCols = ', invoice_group, split_invoice_group, split_invoice_filename, split_invoice_uploaded_at';
+        let { data: orders, error } = await readHistory(historyCols + ', fuel_surcharge, fee_lines' + splitCols);
+        if (error && /invoice_group|split_invoice/i.test(error.message || '')) {
+            ({ data: orders, error } = await readHistory(historyCols + ', fuel_surcharge, fee_lines'));
+        }
         if (error && /fuel_surcharge|fee_lines/i.test(error.message || '')) {
             ({ data: orders, error } = await readHistory(historyCols));
         }
@@ -1311,12 +1316,16 @@ router.post('/:slug/payments/create-intent', requireCompanyAuth, async (req, res
  */
 router.get('/:slug/orders/:orderId/invoice', requireCompanyAuth, async (req, res) => {
     try {
-        const { data: order } = await supabaseAdmin
-            .from('orders').select('id, invoice_path, invoice_filename, followup_invoice_path, followup_invoice_filename')
-            .eq('id', req.params.orderId).eq('company_id', req.company.id).single();
-        // ?which=followup is the second invoice for a partial shipment's backordered items
+        // ?which=followup is the second invoice for a partial shipment's backordered items;
+        // ?which=split is the other half's invoice when PPG and Sundries are invoiced separately.
         const followup = req.query.which === 'followup';
-        const invoicePath = order && (followup ? order.followup_invoice_path : order.invoice_path);
+        const split = req.query.which === 'split';
+        const cols = split ? 'id, split_invoice_path, split_invoice_filename'
+            : 'id, invoice_path, invoice_filename, followup_invoice_path, followup_invoice_filename';
+        const { data: order } = await supabaseAdmin
+            .from('orders').select(cols)
+            .eq('id', req.params.orderId).eq('company_id', req.company.id).single();
+        const invoicePath = order && (split ? order.split_invoice_path : followup ? order.followup_invoice_path : order.invoice_path);
         if (!order || !invoicePath) {
             return res.status(404).json({ error: 'No invoice available for this order.' });
         }
@@ -1327,7 +1336,7 @@ router.get('/:slug/orders/:orderId/invoice', requireCompanyAuth, async (req, res
             console.error('Invoice signed URL error:', error);
             return res.status(500).json({ error: 'Failed to prepare invoice download.' });
         }
-        res.json({ url: signed.signedUrl, filename: followup ? order.followup_invoice_filename : order.invoice_filename });
+        res.json({ url: signed.signedUrl, filename: split ? order.split_invoice_filename : followup ? order.followup_invoice_filename : order.invoice_filename });
     } catch (err) {
         console.error('Invoice download error:', err);
         res.status(500).json({ error: 'Failed to get invoice.' });

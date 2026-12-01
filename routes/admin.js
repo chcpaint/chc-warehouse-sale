@@ -12,6 +12,7 @@ const { libraryTable } = require('../utils/library-scope');
 const { detectSymbology } = require('../utils/inventory');   // lower-case values the product_barcodes check constraint allows
 const { requireAdminAuth, requireSuperAdmin, requireCompanyAccess, requireFullAdmin, restrictOrderDesk, requirePasswordCurrent, requireOrderAccess } = require('../middleware/auth');
 const { catalogUpload, logoUpload, invoiceUpload } = require('../middleware/upload');
+const { splitEnabled, slotFor, isGroup: isSplitGroup, LABEL: SPLIT_LABEL, annotateOrders: annotateSplit } = require('../utils/invoice-split');
 const { stripHtml, sanitizeObject, generateSlug, validateEmail, isValidUUID } = require('../utils/sanitize');
 const { searchTerm } = require('../utils/search-term');
 const { resolveOrderRecipients, branchStaff, validEmails } = require('../utils/recipients');
@@ -801,13 +802,32 @@ async function handleInvoiceUpload(req, res, { followup }) {
         if (!req.file) return res.status(400).json({ error: 'No invoice file provided.' });
         const { companyId, orderId } = req.params;
 
+        // Separate PPG and Sundries invoices (migration 074): with the customer's
+        // setting on, staff say which half this invoice is for. Without the
+        // setting, or for a follow-up invoice, `group` is ignored and the upload
+        // works exactly as it always has.
+        const rawGroup = String((req.body && req.body.group) || '').trim().toLowerCase();
+        if (rawGroup && !isSplitGroup(rawGroup)) return res.status(400).json({ error: 'Choose PPG or Sundries for this invoice.' });
+        let group = null;
+        if (rawGroup && !followup) {
+            const { data: co } = await supabaseAdmin.from('companies').select('email_config').eq('id', companyId).single();
+            if (splitEnabled(co)) group = rawGroup;
+        }
+
+        const orderCols = 'id, order_number, company_id, location_id, contact_email, followup_invoice_items';
+        const splitCols = ', invoice_path, invoice_group, split_invoice_path, split_invoice_group';
         const { data: order, error: oErr } = await supabaseAdmin
-            .from('orders').select('id, order_number, company_id, location_id, contact_email, followup_invoice_items')
+            .from('orders').select(group ? orderCols + splitCols : orderCols)
             .eq('id', orderId).eq('company_id', companyId).single();
+        if (group && oErr && /invoice_group|split_invoice/i.test(oErr.message || '')) {
+            return res.status(409).json({ error: 'Separate PPG and Sundries invoices need migration 074_split_invoices.sql. Run it in Supabase first.' });
+        }
         if (oErr || !order) return res.status(404).json({ error: 'Order not found for this company.' });
+        const slot = group ? slotFor(order, group) : 'main';
 
         const ext = (req.file.originalname.split('.').pop() || 'pdf').toLowerCase();
-        const storagePath = `${companyId}/${orderId}/${followup ? 'followup-invoice' : 'invoice'}-${Date.now()}.${ext}`;
+        const fileKind = followup ? 'followup-invoice' : (group ? `${group}-invoice` : 'invoice');
+        const storagePath = `${companyId}/${orderId}/${fileKind}-${Date.now()}.${ext}`;
         const { error: upErr } = await supabaseAdmin.storage.from('invoices')
             .upload(storagePath, req.file.buffer, { contentType: req.file.mimetype || 'application/octet-stream', upsert: true });
         if (upErr) { console.error('Invoice storage error:', upErr); return res.status(500).json({ error: 'Failed to store invoice file.' }); }
@@ -830,21 +850,33 @@ async function handleInvoiceUpload(req, res, { followup }) {
             followup_invoice_waived_by: null,
             followup_invoice_waived_note: null,
             ...handled
+        } : slot === 'split' ? {
+            split_invoice_path: storagePath,
+            split_invoice_filename: stripHtml(req.file.originalname),
+            split_invoice_uploaded_at: now,
+            split_invoice_uploaded_by: req.admin.id,
+            split_invoice_group: group,
+            ...handled
         } : {
             invoice_path: storagePath,
             invoice_filename: stripHtml(req.file.originalname),
             invoice_uploaded_at: now,
             invoice_uploaded_by: req.admin.id,
+            ...(group ? { invoice_group: group } : {}),
             ...handled
         };
         const selectCols = followup
             ? 'id, order_number, followup_invoice_filename, followup_invoice_uploaded_at'
-            : 'id, order_number, invoice_filename, invoice_uploaded_at';
+            : slot === 'split'
+                ? 'id, order_number, split_invoice_filename, split_invoice_uploaded_at, split_invoice_group'
+                : 'id, order_number, invoice_filename, invoice_uploaded_at' + (group ? ', invoice_group' : '');
         const { data: updated, error: updErr } = await supabaseAdmin.from('orders')
             .update(patch).eq('id', orderId).select(selectCols).single();
         if (updErr) throw updErr;
 
-        await logAction(req.admin.id, followup ? 'followup_invoice_uploaded' : 'invoice_uploaded', 'order', orderId, { filename: req.file.originalname }, req.ip);
+        await logAction(req.admin.id, followup ? 'followup_invoice_uploaded' : 'invoice_uploaded', 'order', orderId,
+            { filename: req.file.originalname, ...(group ? { group, slot } : {}) }, req.ip);
+        const groupLabel = group ? SPLIT_LABEL[group] : null;
 
         // Notify the same recipients as the order confirmation (company + managers + branch).
         // A customer with "attach invoices" switched on (email_config.attach_invoice)
@@ -859,7 +891,8 @@ async function handleInvoiceUpload(req, res, { followup }) {
                     replyTo,
                     order: { order_number: order.order_number, id: order.id },
                     companyName: company?.name || '', retrieveUrl,
-                    followUp: followup, backorderItems: followup ? (order.followup_invoice_items || []) : undefined
+                    followUp: followup, backorderItems: followup ? (order.followup_invoice_items || []) : undefined,
+                    invoiceLabel: groupLabel || undefined
                 };
                 const fail = e => console.error('Invoice email failed (non-blocking):', e.message);
                 const custList = Array.isArray(customerTo) ? customerTo : [];
@@ -878,7 +911,8 @@ async function handleInvoiceUpload(req, res, { followup }) {
         } catch (e) { console.error('Invoice recipients error:', e.message); }
 
         res.json({
-            message: (followup ? 'Follow-up invoice uploaded and recipients notified.' : 'Invoice uploaded and recipients notified.') +
+            message: (followup ? 'Follow-up invoice uploaded and recipients notified.'
+                : groupLabel ? `${groupLabel} invoice uploaded and recipients notified.` : 'Invoice uploaded and recipients notified.') +
                 (attached ? ' The customer\'s email has the invoice attached.' : ''),
             order: updated
         });
@@ -910,14 +944,17 @@ router.post('/companies/:companyId/orders/:orderId/followup-invoice', requireOrd
 router.get('/companies/:companyId/orders/:orderId/invoice', requireOrderAccess, async (req, res) => {
     try {
         const { companyId, orderId } = req.params;
+        // ?which=split is the second half's invoice (separate PPG and Sundries invoices).
+        const split = req.query.which === 'split';
         const { data: order, error } = await supabaseAdmin
-            .from('orders').select('invoice_path, invoice_filename')
+            .from('orders').select(split ? 'split_invoice_path, split_invoice_filename' : 'invoice_path, invoice_filename')
             .eq('id', orderId).eq('company_id', companyId).single();
-        if (error || !order || !order.invoice_path) return res.status(404).json({ error: 'No invoice on file for this order.' });
+        const path = order && (split ? order.split_invoice_path : order.invoice_path);
+        if (error || !order || !path) return res.status(404).json({ error: 'No invoice on file for this order.' });
         const { data: signed, error: sErr } = await supabaseAdmin.storage.from('invoices')
-            .createSignedUrl(order.invoice_path, 300);  // inline: opens the PDF in the browser instead of forcing a desktop download
+            .createSignedUrl(path, 300);  // inline: opens the PDF in the browser instead of forcing a desktop download
         if (sErr || !signed) return res.status(500).json({ error: 'Failed to prepare invoice download.' });
-        res.json({ url: signed.signedUrl, filename: order.invoice_filename });
+        res.json({ url: signed.signedUrl, filename: split ? order.split_invoice_filename : order.invoice_filename });
     } catch (err) {
         console.error('Admin invoice fetch error:', err);
         res.status(500).json({ error: 'Failed to get invoice.' });
@@ -1736,6 +1773,7 @@ router.get('/companies/:companyId/email-setup', requireCompanyAccess, async (req
             contact_email: contactEmail,
             manager_emails: managerEmails,
             attach_invoice: company?.email_config?.attach_invoice === true,
+            split_invoices: company?.email_config?.split_invoices === true,
             // CHC-side lists (branch emails, staff assignments) are super-admin edits,
             // the same rule as the CHC Branches and Admin Users screens.
             can_edit_chc: req.admin.role === 'super_admin',
@@ -2040,6 +2078,16 @@ router.get('/orders', async (req, res) => {
 
         const { data, error, count } = await query;
         if (error) throw error;
+
+        // Separate PPG and Sundries invoices: which halves each order holds and
+        // which still need an invoice, for customers with the setting on.
+        try {
+            const coIds = [...new Set((data || []).map(o => o.company_id).filter(Boolean))];
+            if (coIds.length) {
+                const { data: cos } = await supabaseAdmin.from('companies').select('id, email_config').in('id', coIds);
+                await annotateSplit(supabaseAdmin, data || [], new Map((cos || []).map(c => [c.id, c])));
+            }
+        } catch (e) { console.error('Invoice split annotate (non-blocking):', e.message); }
 
         // Staff console always sees full pricing (per the hide-pricing
         // decision — only the customer/delivery side is ever blanked), so
