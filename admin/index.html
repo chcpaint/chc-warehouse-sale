@@ -2025,6 +2025,11 @@
                 Turning one off keeps every setting, stock level and history behind it, so it can be turned back on
                 without losing anything.
             </p>
+            <!-- Whether the customer's owner may switch their own options from the store. -->
+            <label class="flex items-start gap-2 text-sm text-gray-700 bg-blue-50 border border-blue-100 rounded-lg p-3 mb-3 cursor-pointer">
+                <input type="checkbox" id="mod-self-serve" class="mt-0.5 w-4 h-4" onchange="setSelfServe(this)">
+                <span><b>Owner manages their own options</b><br><span class="text-xs text-gray-600">The customer's owner login can switch Inventory, the kiosk, kits, insurance kit submissions, Insights, the new look, signed-in-only reports and separate PPG/Sundries invoices on or off from their store (Settings). Managers, staff and the shared access code cannot. Untick to have CHC manage them. Sign-in settings are always CHC's.</span></span>
+            </label>
             <div id="modules-list" class="space-y-3">
                 <p class="text-center text-gray-400 py-4">Loading...</p>
             </div>
@@ -5408,6 +5413,17 @@
         } catch (err) { alert('Failed to change that.'); }
     }
 
+    async function setSelfServe(box) {
+        box.disabled = true;
+        try {
+            const r = await adminFetch(`/companies/${modulesCompanyId}/modules/self-serve`, { method: 'PUT', body: JSON.stringify({ locked: !box.checked }) });
+            const d = await r.json();
+            if (!r.ok) { alert(d.error || 'Failed to change that.'); box.checked = !box.checked; return; }
+            adminToast(d.message || 'Updated');
+        } catch (e) { alert('Failed to change that.'); box.checked = !box.checked; }
+        finally { box.disabled = false; }
+    }
+
     async function loadModules() {
         const host = document.getElementById('modules-list');
         host.innerHTML = '<p class="text-center text-gray-400 py-4">Loading...</p>';
@@ -5416,6 +5432,8 @@
             const resp = await adminFetch(`/companies/${modulesCompanyId}/modules`);
             const data = await resp.json();
             if (!resp.ok) throw new Error(data.error || 'Failed to load modules.');
+            const ssBox = document.getElementById('mod-self-serve');
+            if (ssBox) ssBox.checked = !data.self_serve_locked;
 
             host.innerHTML = (data.modules || []).map(m => {
                 const canToggle = m.enabled || m.available;

@@ -58,11 +58,33 @@ router.get('/', async (req, res) => {
 
         res.json({
             company: { id: company.id, name: company.name },
-            modules: moduleStatus(company.settings)
+            modules: moduleStatus(company.settings),
+            self_serve_locked: !!(company.settings && company.settings.self_serve && company.settings.self_serve.locked === true)
         });
     } catch (err) {
         console.error('Module status error:', err);
         res.status(500).json({ error: 'Failed to load modules.' });
+    }
+});
+
+/**
+ * PUT /modules/self-serve   Body: { locked }
+ * Whether this customer's owner may switch their own options from the store
+ * (routes/self-serve-store.js). Unlocked unless CHC locks it.
+ */
+router.put('/self-serve', async (req, res) => {
+    try {
+        const company = await loadCompany(req.params.companyId);
+        if (!company) return res.status(404).json({ error: 'Company not found.' });
+        const locked = req.body?.locked === true;
+        const settings = { ...(company.settings || {}), self_serve: { ...((company.settings || {}).self_serve || {}), locked } };
+        const { error } = await supabaseAdmin.from('companies').update({ settings, updated_at: new Date().toISOString() }).eq('id', company.id);
+        if (error) throw error;
+        await logAction(req.admin.id, locked ? 'self_serve_locked' : 'self_serve_unlocked', 'company', company.id, {}, req.ip);
+        res.json({ locked, message: locked ? `${company.name}'s owner can no longer change their own options; CHC manages them.` : `${company.name}'s owner can switch their own options from their store.` });
+    } catch (err) {
+        console.error('Self-serve lock error:', err);
+        res.status(500).json({ error: 'Failed to change that.' });
     }
 });
 

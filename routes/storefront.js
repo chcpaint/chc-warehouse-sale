@@ -1707,6 +1707,10 @@ router.get('/:slug/reports/accounting-export', requireCompanyAuth, async (req, r
 
 router.use('/:slug/inventory', require('./inventory-store'));
 
+// An owner switches their own options on and off (modules, inventory parts,
+// separate PPG/Sundries invoices); see routes/self-serve-store.js.
+router.use('/:slug/settings', requireCompanyAuth, require('./self-serve-store'));
+
 // Spend targets by shop: PPG, Sundries, Total (migration 075); see routes/spend-targets.js.
 router.use('/:slug/targets', requireCompanyAuth, require('./spend-targets').makeStoreRouter({ moduleEnabled, hidePricingEnabled }));
 

@@ -267,6 +267,9 @@
                         <button id="team-btn" onclick="openTeam()" class="hidden text-gray-500 hover:text-blue-700 text-sm" title="Manage your team">
                             <i class="fas fa-user-group"></i> Team
                         </button>
+                        <button id="settings-btn" onclick="window.SelfServe && SelfServe.open()" class="hidden text-gray-500 hover:text-blue-700 text-sm" title="Switch parts of your console on or off">
+                            <i class="fas fa-sliders"></i> Settings
+                        </button>
                         <button id="people-btn" onclick="openPeople()" class="hidden text-gray-500 hover:text-blue-700 text-sm" title="Who orders and who signs in">
                             <i class="fas fa-chart-column"></i> Activity
                         </button>
@@ -1348,6 +1351,9 @@
             if (greet) greet.textContent = state.companyUser.name;
             const teamBtn = document.getElementById('team-btn');
             if (teamBtn) teamBtn.classList.toggle('hidden', state.companyUser.role !== 'owner');
+            // Settings: owners of the whole company only (not managers, staff, or an owner tied to one shop).
+            const setBtn = document.getElementById('settings-btn');
+            if (setBtn) setBtn.classList.toggle('hidden', !(state.companyUser.role === 'owner' && !state.companyUser.location_id));
             // Activity is its own switch (People & activity module); owners only.
             const peopleBtn = document.getElementById('people-btn');
             const actOn = !!(state.company && state.company.settings && state.company.settings.activity && state.company.settings.activity.enabled === true);
@@ -4090,6 +4096,7 @@
     <script src="/insights.js"></script>
     <script src="/ppg-split.js"></script>
     <script src="/spend-targets.js"></script>
+    <script src="/self-serve.js"></script>
     <script src="/purchase-report.js"></script>
     <script src="/accounting-export.js"></script>
     <script src="/support-footer.js"></script>
