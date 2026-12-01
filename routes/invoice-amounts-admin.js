@@ -24,8 +24,25 @@ const { readInvoice, proposeAmounts, money, isoDate, InvoiceReadError } = requir
 const { loadOverrides } = require('../utils/report-groups');
 const { logAiUse } = require('../utils/ai-usage');
 const { NEEDS_075, missing075 } = require('../utils/spend-targets');
+const { moduleEnabled } = require('../utils/modules');
 
 const router = express.Router({ mergeParams: true });
+
+// Off for every customer until CHC switches "Invoice amounts" on for them
+// (Companies > Modules). While off, nothing here can be read or written.
+router.use(async (req, res, next) => {
+    try {
+        const { data } = await supabaseAdmin.from('companies').select('settings').eq('id', req.params.companyId).maybeSingle();
+        if (!data) return res.status(404).json({ error: 'Company not found.' });
+        if (!moduleEnabled(data.settings, 'invoice_amounts')) {
+            return res.status(403).json({ error: 'Invoice amounts are switched off for this customer. A CHC admin can switch them on under Companies > Modules.', code: 'invoice_amounts_off' });
+        }
+        next();
+    } catch (err) {
+        console.error('Invoice amounts gate error:', err);
+        res.status(500).json({ error: 'Failed to check the invoice amounts setting.' });
+    }
+});
 
 const SLOTS = {
     main:     { path: 'invoice_path', file: 'invoice_filename', group: 'invoice_group', label: 'Invoice' },

@@ -2096,13 +2096,17 @@ router.get('/orders', async (req, res) => {
         // Which invoices on each order have their amounts saved (migration 075),
         // so the console can ask for the ones still missing.
         try {
-            const ids = (data || []).filter(o => o.invoice_filename || o.split_invoice_filename || o.followup_invoice_filename).map(o => o.id);
+            const { moduleEnabled: modOn } = require('../utils/modules');
+            const coIds2 = [...new Set((data || []).map(o => o.company_id).filter(Boolean))];
+            const { data: cos2 } = coIds2.length ? await supabaseAdmin.from('companies').select('id, settings').in('id', coIds2) : { data: [] };
+            const amountsOn = new Set((cos2 || []).filter(c => modOn(c.settings, 'invoice_amounts')).map(c => c.id));
+            const ids = (data || []).filter(o => amountsOn.has(o.company_id) && (o.invoice_filename || o.split_invoice_filename || o.followup_invoice_filename)).map(o => o.id);
             if (ids.length) {
                 const { data: am, error: amErr } = await supabaseAdmin.from('invoice_amounts').select('order_id, slot').in('order_id', ids);
                 if (!amErr) {
                     const by = new Map();
                     for (const a of am || []) { if (!by.has(a.order_id)) by.set(a.order_id, []); by.get(a.order_id).push(a.slot); }
-                    for (const o of data || []) o.invoice_amount_slots = by.get(o.id) || [];
+                    for (const o of data || []) if (amountsOn.has(o.company_id)) o.invoice_amount_slots = by.get(o.id) || [];
                 }
             }
         } catch (e) { console.error('Invoice amounts annotate (non-blocking):', e.message); }

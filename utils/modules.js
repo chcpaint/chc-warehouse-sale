@@ -166,6 +166,17 @@ const MODULES = {
         }
     },
 
+    invoice_amounts: {
+        name: 'invoice_amounts',
+        label: 'Invoice amounts (true dollars)',
+        blurb: 'After an invoice is uploaded, CHC staff record what it charged, PPG and Sundries before tax, read from the invoice (AI, checked by a person) or typed. Spend targets and reports then use true, after-discount dollars. Off: nothing is asked of staff, and targets use order prices.',
+        requires: [],
+        released: true,
+        defaults: {
+            enabled: false
+        }
+    },
+
     hide_pricing: {
         name: 'hide_pricing',
         label: 'Hide pricing (packing slip mode)',

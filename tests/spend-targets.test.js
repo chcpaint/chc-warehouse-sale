@@ -214,7 +214,7 @@ const thisMonth = T.recentPeriods('month')[0].start;
 function setup({ targetsOn = true, orderOverrides = {}, items = [PPG_LINE, SUNDRY_LINE] } = {}) {
     reset({ orderOverrides: { items, created_at: new Date().toISOString(), ...orderOverrides } });
     const co = fake.db.companies.find(c => c.id === CO);
-    co.settings = targetsOn ? { spend_targets: { enabled: true, periods: ['month', 'quarter', 'year'] } } : {};
+    co.settings = { invoice_amounts: { enabled: true }, ...(targetsOn ? { spend_targets: { enabled: true, periods: ['month', 'quarter', 'year'] } } : {}) };
     fake.db.company_locations.push({ id: LOC2, company_id: CO, name: 'East', is_active: true, supplier_branch_id: BRANCH_MARKHAM, notify_emails: [] });
     fake.db.invoice_amounts = [];
     fake.db.spend_targets = [];
@@ -379,6 +379,40 @@ test('amounts are saved by a person, must add up to the subtotal, and are audite
     const g = await request(adminApp()).get(ia());
     assert.equal(g.body.invoices[0].saved.ppg_amount, 541);
 });
+
+test('invoice amounts are off for every customer until a CHC admin switches them on', async () => {
+    setup();
+    co_settings_off();
+    await withInvoice();
+    let r = await request(adminApp()).get(ia());
+    assert.equal(r.status, 403);
+    assert.equal(r.body.code, 'invoice_amounts_off');
+    r = await request(adminApp()).put(ia()).send({ slot: 'main', ppg_amount: '1', sundries_amount: '0' });
+    assert.equal(r.status, 403);
+    r = await request(adminApp()).post(`${ia()}/read`).send({ slot: 'main' });
+    assert.equal(r.status, 403);
+    assert.equal(fake.db.invoice_amounts.length, 0);
+    // The order list does not ask staff for amounts either.
+    const list = await request(adminApp()).get('/api/admin/orders').query({ company_id: CO });
+    assert.equal(list.body.orders.find(o => o.id === ORDER).invoice_amount_slots, undefined);
+    // An admin switches it on for this customer.
+    r = await request(adminApp()).put(`/api/admin/companies/${CO}/modules/invoice_amounts`).send({ enabled: true });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await request(adminApp()).get(ia());
+    assert.equal(r.status, 200);
+    const list2 = await request(adminApp()).get('/api/admin/orders').query({ company_id: CO });
+    assert.deepEqual(list2.body.orders.find(o => o.id === ORDER).invoice_amount_slots, []);
+});
+
+test('a customer owner cannot switch invoice amounts on from their store', async () => {
+    setup();
+    co_settings_off();
+    asOwner();
+    const r = await request(storeApp()).put('/api/store/assured/settings/modules/invoice_amounts').send({ enabled: true });
+    assert.equal(r.status, 403);
+});
+
+function co_settings_off() { delete fake.db.companies.find(c => c.id === CO).settings.invoice_amounts; }
 
 test('no amounts for an invoice that is not there', async () => {
     setup();

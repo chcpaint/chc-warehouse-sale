@@ -44,7 +44,7 @@ const AI_FEATURES = [
         name: 'Invoice amount reading',
         plain: 'reading the amounts off an uploaded CHC invoice, in the refinishAI Admin Console, so distributor staff do not have to type them',
         where: 'refinishAI Admin Console, Orders, Invoice amounts',
-        who: 'Distributor staff only, for orders they can already reach. Never shops or the kiosk.',
+        who: 'Distributor staff only, for orders they can already reach, and only for customers where the distributor has switched Invoice amounts on (off by default). Never shops or the kiosk.',
         provider: 'Anthropic (Claude)',
         key_setting: 'ANTHROPIC_API_KEY',
         sends: 'The invoice file the distributor uploaded for that order (its number, date, item lines, amounts and totals, and whatever else is printed on it, such as the customer\'s name and address).',

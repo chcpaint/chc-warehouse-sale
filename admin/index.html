@@ -9898,10 +9898,15 @@
                 const resp = await adminFetchRaw(`/companies/${companyId}/orders/${orderId}/${followup ? 'followup-invoice' : 'invoice'}`, { method: 'POST', body: fd });
                 const d = await resp.json();
                 if (!resp.ok) { alert(d.error || 'Upload failed.'); return; }
-                // Then record what it charged, so targets and reports use true dollars.
-                const o2 = d.order || {};
-                const newSlot = followup ? 'followup' : (group && o2.split_invoice_group === group && o2.split_invoice_filename ? 'split' : 'main');
-                setTimeout(() => openInvoiceAmounts(orderId, companyId, newSlot), 0);
+                // Then record what it charged, so targets and reports use true dollars --
+                // only for customers with "Invoice amounts" switched on (their rows carry
+                // invoice_amount_slots; everyone else's don't, and nothing opens).
+                const row = (currentAdminOrders || []).find(x => x.id === orderId);
+                if (row && Array.isArray(row.invoice_amount_slots)) {
+                    const o2 = d.order || {};
+                    const newSlot = followup ? 'followup' : (group && o2.split_invoice_group === group && o2.split_invoice_filename ? 'split' : 'main');
+                    setTimeout(() => openInvoiceAmounts(orderId, companyId, newSlot), 0);
+                }
                 alert(followup
                     ? 'Follow-up invoice uploaded and recipients notified by email.\n\nWhen payment is received, use "Mark Paid & Close" to finish the order.'
                     : group
