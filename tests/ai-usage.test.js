@@ -17,7 +17,8 @@ const AI_PATTERN = /api\.anthropic\.com|api\.openai\.com|generativelanguage\.goo
 // The only files allowed to call a model, and the feature each belongs to.
 const CALLERS = {
     'utils/insights.js': 'insights',
-    'utils/price-image.js': 'price_screenshot'
+    'utils/price-image.js': 'price_screenshot',
+    'utils/invoice-read.js': 'invoice_reading'
 };
 
 function walk(dir, out = []) {

@@ -1707,6 +1707,9 @@ router.get('/:slug/reports/accounting-export', requireCompanyAuth, async (req, r
 
 router.use('/:slug/inventory', require('./inventory-store'));
 
+// Spend targets by shop: PPG, Sundries, Total (migration 075); see routes/spend-targets.js.
+router.use('/:slug/targets', requireCompanyAuth, require('./spend-targets').makeStoreRouter({ moduleEnabled, hidePricingEnabled }));
+
 // Insurance Kit Submissions (the `kit_submissions` module): standalone, no inventory needed.
 router.use('/:slug/kit-submissions', require('./kit-submissions-store'));
 

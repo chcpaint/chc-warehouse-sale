@@ -166,6 +166,10 @@ router.use('/companies/:companyId/stock-corrections', require('./stock-correctio
 router.use('/distributor-tax', require('./distributor-tax-admin'));
 router.use('/billing', require('./billing-admin'));
 router.use('/companies/:companyId/delivery-fee', require('./delivery-fee-admin'));
+// What each CHC invoice actually charged (PPG / Sundries before tax), read from
+// the invoice and saved by a person; and the customer's spend targets (migration 075).
+router.use('/companies/:companyId/orders/:orderId/invoice-amounts', requireOrderAccess, require('./invoice-amounts-admin'));
+router.use('/companies/:companyId/targets', requireCompanyAccess, require('./spend-targets').makeAdminRouter());
 // Delivery-fee / fuel-surcharge rules and rebate rules, per company.
 router.use('/companies/:companyId/fees-rebates', require('./fee-rules-admin'));
 // Item requests across customers (migration 072); every staff role, scoped like Orders.
@@ -2088,6 +2092,20 @@ router.get('/orders', async (req, res) => {
                 await annotateSplit(supabaseAdmin, data || [], new Map((cos || []).map(c => [c.id, c])));
             }
         } catch (e) { console.error('Invoice split annotate (non-blocking):', e.message); }
+
+        // Which invoices on each order have their amounts saved (migration 075),
+        // so the console can ask for the ones still missing.
+        try {
+            const ids = (data || []).filter(o => o.invoice_filename || o.split_invoice_filename || o.followup_invoice_filename).map(o => o.id);
+            if (ids.length) {
+                const { data: am, error: amErr } = await supabaseAdmin.from('invoice_amounts').select('order_id, slot').in('order_id', ids);
+                if (!amErr) {
+                    const by = new Map();
+                    for (const a of am || []) { if (!by.has(a.order_id)) by.set(a.order_id, []); by.get(a.order_id).push(a.slot); }
+                    for (const o of data || []) o.invoice_amount_slots = by.get(o.id) || [];
+                }
+            }
+        } catch (e) { console.error('Invoice amounts annotate (non-blocking):', e.message); }
 
         // Staff console always sees full pricing (per the hide-pricing
         // decision — only the customer/delivery side is ever blanked), so

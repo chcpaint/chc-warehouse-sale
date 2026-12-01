@@ -1368,6 +1368,8 @@
                         </div>
                         <p class="text-xs text-gray-500 mb-3">PPG paint lines (Envirobase / EHP, Shopline, OneChoice, Deltron, Delfleet, Omni and other PPG paint) against sundries (everything else, including PPG paint suits, masking paper, cups, cans and other general items), per shop. The customer's owner sees the same split on their Reports screen.</p>
                         <div id="ppg-admin-split" class="mb-4"></div>
+                        <!-- Spend targets by shop for the chosen company; see /spend-targets.js -->
+                        <div id="tgt-admin" class="mb-4"></div>
                         <div id="ppg-corrections" class="hidden bg-white rounded-xl shadow-sm border overflow-hidden">
                             <div class="px-4 py-3 border-b bg-gray-50 flex flex-wrap gap-2 justify-between items-center">
                                 <span class="font-semibold text-gray-700 text-sm">Corrections (super admin)</span>
@@ -2439,6 +2441,19 @@
                 <button onclick="cancelBackorderModal()" class="px-4 py-2 rounded-lg text-sm font-semibold text-gray-600 hover:bg-gray-100">Cancel</button>
                 <button onclick="saveBackorder()" class="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">Save &amp; Mark Backorder</button>
             </div>
+        </div>
+    </div>
+
+    <!-- Invoice amounts: what each CHC invoice charged, PPG / Sundries before tax (migration 075) -->
+    <div id="ia-modal" class="hidden fixed inset-0 modal-backdrop z-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6">
+            <div class="flex justify-between items-center mb-1">
+                <h3 class="text-xl font-bold"><i class="fas fa-file-invoice-dollar text-emerald-600 mr-2"></i>Invoice amounts &mdash; <span id="ia-order-number"></span></h3>
+                <button onclick="iaClose()" class="text-gray-400 hover:text-gray-600" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <p class="text-sm text-gray-500 mb-4">What the invoice charged before tax, after discounts, split PPG paint lines and Sundries. These are the true dollars the customer's spend targets and reports use. <b>Read from invoice</b> fills the boxes; check them against the invoice, then Save.</p>
+            <div id="ia-list" class="space-y-4"></div>
+            <div class="flex justify-end mt-4"><button onclick="iaClose()" class="px-4 py-2 rounded-lg text-sm font-semibold text-gray-600 hover:bg-gray-100">Done</button></div>
         </div>
     </div>
 
@@ -3532,7 +3547,8 @@
         const el = document.getElementById('ppg-admin-split');
         const companyId = document.getElementById('ppg-company').value;
         if (!window.PPGS) return;
-        if (!companyId) { PPGS.message(el, 'Choose a company to see its PPG paint lines and sundries by shop.'); return; }
+        if (!companyId) { PPGS.message(el, 'Choose a company to see its PPG paint lines and sundries by shop.'); if (window.SPT) SPT.message(document.getElementById('tgt-admin'), 'Choose a company to see or set its spend targets.'); return; }
+        tgtMount(companyId);
         const { from, to, label } = arPeriodRange(document.getElementById('ppg-period').value);
         const params = new URLSearchParams();
         const shopSel = document.getElementById('ppg-shop');
@@ -3551,6 +3567,21 @@
                 onCorrect: ppgIsSuper() ? (sku, group) => ppgFix(sku, group, '') : null
             });
         } catch (e) { PPGS.message(el, e.message || 'Failed to load.'); }
+    }
+    // Spend targets (PPG / Sundries / Total by shop) for the chosen company.
+    let tgtCompany = null;
+    function tgtMount(companyId) {
+        const el = document.getElementById('tgt-admin');
+        if (!window.SPT || !el || tgtCompany === companyId) return;
+        tgtCompany = companyId;
+        SPT.mount(el, {
+            request: async (method, path, body) => {
+                try {
+                    const r = await adminFetch(`/companies/${companyId}/targets${path}`, method === 'GET' ? {} : { method, body: JSON.stringify(body) });
+                    return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };
+                } catch (_) { return { ok: false, status: 0, data: { error: 'Could not reach the server.' } }; }
+            }
+        });
     }
     async function ppgFix(sku, group, reason) {
         const r = await adminFetch('/report-groups/overrides', { method: 'PUT', body: JSON.stringify({ sku, group, reason }) });
@@ -9706,6 +9737,14 @@
                 ? `<div class="text-xs font-semibold text-orange-700 mt-1"><i class="fas fa-triangle-exclamation mr-1"></i>Follow-up invoice needed${fuItems ? `<span class="font-normal text-orange-700"> &mdash; ${fuItems}</span>` : ''}${o.is_partial_shipment ? '<div class="font-normal text-gray-500">Backorder not yet marked shipped</div>' : ''}</div>`
                 : (o.followup_invoice_waived_at ? '<div class="text-xs text-gray-400 mt-0.5">No follow-up invoice needed</div>' : ''));
         const notesCount = (o.notes_log || []).length;
+        // Invoice amounts (PPG / Sundries before tax) for each uploaded invoice.
+        const invFiles = [o.invoice_filename && 'main', o.split_invoice_filename && 'split', o.followup_invoice_filename && 'followup'].filter(Boolean);
+        const amtSaved = Array.isArray(o.invoice_amount_slots) ? o.invoice_amount_slots : null;
+        const amtMissing = amtSaved ? invFiles.filter(s => !amtSaved.includes(s)).length : 0;
+        const amtMeta = invFiles.length && amtSaved && o.status !== 'cancelled'
+            ? `<button type="button" onclick="openInvoiceAmounts('${o.id}','${o.company_id}')" class="block text-left text-xs mt-0.5 ${amtMissing ? 'text-amber-700 font-semibold hover:underline' : 'text-gray-400 hover:text-blue-600'}" title="What the invoice charged, PPG / Sundries before tax">
+                <i class="fas ${amtMissing ? 'fa-pen' : 'fa-check'} mr-1"></i>${amtMissing ? 'Enter invoice amounts' : 'Invoice amounts saved'}</button>`
+            : '';
 
         // Context-aware action buttons per stage.
         let actions = '';
@@ -9771,6 +9810,7 @@
                     ${invMeta}
                     ${splitMeta}
                     ${fuMeta}
+                    ${amtMeta}
                 </td>
                 <td class="px-4 py-3 text-sm text-gray-500 align-top">${new Date(o.created_at).toLocaleDateString()}</td>
                 <td class="px-4 py-3 text-sm align-top">${o.handled_by_name
@@ -9840,6 +9880,10 @@
                 const resp = await adminFetchRaw(`/companies/${companyId}/orders/${orderId}/${followup ? 'followup-invoice' : 'invoice'}`, { method: 'POST', body: fd });
                 const d = await resp.json();
                 if (!resp.ok) { alert(d.error || 'Upload failed.'); return; }
+                // Then record what it charged, so targets and reports use true dollars.
+                const o2 = d.order || {};
+                const newSlot = followup ? 'followup' : (group && o2.split_invoice_group === group && o2.split_invoice_filename ? 'split' : 'main');
+                setTimeout(() => openInvoiceAmounts(orderId, companyId, newSlot), 0);
                 alert(followup
                     ? 'Follow-up invoice uploaded and recipients notified by email.\n\nWhen payment is received, use "Mark Paid & Close" to finish the order.'
                     : group
@@ -10381,6 +10425,93 @@
             if (!resp.ok || !d.url) { alert(d.error || 'No invoice available for this order.'); return; }
             window.open(d.url, '_blank');
         } catch (err) { alert('Could not open the invoice.'); }
+    }
+
+    // ---------- Invoice amounts (routes/invoice-amounts-admin.js) ----------
+    let iaCtx = null;   // { orderId, companyId, invoices }
+    const iaMoney = v => (v === null || v === undefined || v === '') ? '' : Number(v).toFixed(2);
+    async function openInvoiceAmounts(orderId, companyId, autoReadSlot) {
+        iaCtx = { orderId, companyId, invoices: [] };
+        document.getElementById('ia-list').innerHTML = '<p class="text-sm text-gray-400"><i class="fas fa-spinner fa-spin mr-1"></i>Loading…</p>';
+        showModal('ia-modal');
+        try {
+            const r = await adminFetch(`/companies/${companyId}/orders/${orderId}/invoice-amounts`);
+            const d = await r.json();
+            if (!r.ok) { document.getElementById('ia-list').innerHTML = `<p class="text-sm text-red-600">${esc(d.error || 'Could not load.')}</p>`; return; }
+            iaCtx.invoices = d.invoices || []; iaCtx.reading = !!d.reading_available;
+            document.getElementById('ia-order-number').textContent = d.order_number || '';
+            iaRender();
+            const auto = autoReadSlot && iaCtx.invoices.find(i => i.slot === autoReadSlot && !i.saved);
+            if (auto && iaCtx.reading) iaRead(autoReadSlot);
+        } catch (e) { document.getElementById('ia-list').innerHTML = '<p class="text-sm text-red-600">Could not load.</p>'; }
+    }
+    function iaClose() { hideModal('ia-modal'); iaCtx = null; loadAdminOrders(); }
+    function iaRender() {
+        const list = document.getElementById('ia-list');
+        if (!iaCtx.invoices.length) { list.innerHTML = '<p class="text-sm text-gray-500">No invoice has been uploaded for this order yet.</p>'; return; }
+        list.innerHTML = iaCtx.invoices.map(inv => {
+            const s = inv.saved || {};
+            const f = (k, label, extra = '') => `<label class="block"><span class="block text-xs font-medium text-gray-500 mb-1">${label}</span>
+                <input id="ia-${inv.slot}-${k}" ${extra} class="w-full px-3 py-2 border rounded-lg text-sm" value="${esc(k === 'invoice_number' || k === 'invoice_date' ? (s[k] || '') : iaMoney(s[k]))}"></label>`;
+            return `<div class="border rounded-xl p-4" id="ia-card-${inv.slot}">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <div><p class="font-semibold text-gray-800">${esc(inv.label)}</p>
+                        <p class="text-xs text-gray-500">${esc(inv.filename)} · <button class="text-blue-600 hover:underline" onclick="viewInvoice('${iaCtx.orderId}','${iaCtx.companyId}', ${inv.slot === 'followup'}, ${inv.slot === 'split' ? "'split'" : 'null'})">open</button></p></div>
+                    <div class="flex items-center gap-2">
+                        ${iaCtx.reading ? `<button onclick="iaRead('${inv.slot}')" class="px-3 py-1.5 rounded-lg text-sm border border-gray-300 hover:bg-gray-50" id="ia-${inv.slot}-readbtn"><i class="fas fa-wand-magic-sparkles mr-1 text-indigo-500"></i>Read from invoice</button>` : ''}
+                        <button onclick="iaSave('${inv.slot}')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-1.5 rounded-lg text-sm font-semibold">Save</button>
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    ${f('invoice_number', 'Invoice #')}
+                    ${f('invoice_date', 'Invoice date', 'type="date"')}
+                    ${f('ppg_amount', 'PPG $ before tax', 'inputmode="decimal"')}
+                    ${f('sundries_amount', 'Sundries $ before tax', 'inputmode="decimal"')}
+                    ${f('subtotal', 'Subtotal before tax', 'inputmode="decimal"')}
+                    ${f('tax', 'Tax', 'inputmode="decimal"')}
+                    ${f('total', 'Total', 'inputmode="decimal"')}
+                </div>
+                <div id="ia-${inv.slot}-check" class="mt-2 text-xs text-amber-700"></div>
+                <p id="ia-${inv.slot}-status" class="mt-2 text-xs ${inv.saved ? 'text-emerald-700' : 'text-gray-400'}">${inv.saved
+                    ? `<i class="fas fa-check-circle mr-1"></i>Saved by ${esc(s.saved_by_name || 'staff')} ${s.saved_at ? new Date(s.saved_at).toLocaleDateString() : ''}${s.source === 'read_checked' ? ' (read from the invoice and checked)' : ''}`
+                    : 'Not saved yet.'}</p>
+            </div>`;
+        }).join('');
+    }
+    async function iaRead(slot) {
+        const btn = document.getElementById(`ia-${slot}-readbtn`);
+        const check = document.getElementById(`ia-${slot}-check`);
+        if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>Reading…'; }
+        check.textContent = '';
+        try {
+            const r = await adminFetch(`/companies/${iaCtx.companyId}/orders/${iaCtx.orderId}/invoice-amounts/read`, { method: 'POST', body: JSON.stringify({ slot }) });
+            const d = await r.json();
+            if (!r.ok) { check.textContent = d.error || 'Could not read that invoice. Type the amounts instead.'; return; }
+            const set = (k, v) => { const el = document.getElementById(`ia-${slot}-${k}`); if (el) el.value = v; };
+            set('invoice_number', d.invoice_number || ''); set('invoice_date', d.invoice_date || '');
+            ['ppg_amount', 'sundries_amount', 'subtotal', 'tax', 'total'].forEach(k => set(k, iaMoney(d[k])));
+            const card = document.getElementById(`ia-card-${slot}`); if (card) card.dataset.read = '1';
+            check.innerHTML = (d.check || []).length
+                ? '<i class="fas fa-triangle-exclamation mr-1"></i>Check before saving: ' + d.check.map(esc).join(' ')
+                : '<span class="text-gray-500"><i class="fas fa-circle-info mr-1"></i>Read from the invoice. Check the figures against it, then Save.</span>';
+        } catch (e) { check.textContent = 'Could not read that invoice. Type the amounts instead.'; }
+        finally { if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-wand-magic-sparkles mr-1 text-indigo-500"></i>Read from invoice'; } }
+    }
+    async function iaSave(slot) {
+        const v = k => (document.getElementById(`ia-${slot}-${k}`) || {}).value || '';
+        const body = { slot, invoice_number: v('invoice_number'), invoice_date: v('invoice_date'),
+            ppg_amount: v('ppg_amount') || '0', sundries_amount: v('sundries_amount') || '0',
+            subtotal: v('subtotal'), tax: v('tax'), total: v('total'),
+            read: (document.getElementById(`ia-card-${slot}`) || {}).dataset?.read === '1' };
+        try {
+            const r = await adminFetch(`/companies/${iaCtx.companyId}/orders/${iaCtx.orderId}/invoice-amounts`, { method: 'PUT', body: JSON.stringify(body) });
+            const d = await r.json();
+            const st = document.getElementById(`ia-${slot}-status`);
+            if (!r.ok) { st.className = 'mt-2 text-xs text-red-600'; st.textContent = d.error || 'Could not save.'; return; }
+            const inv = iaCtx.invoices.find(i => i.slot === slot); if (inv) inv.saved = d.saved;
+            st.className = 'mt-2 text-xs text-emerald-700'; st.innerHTML = '<i class="fas fa-check-circle mr-1"></i>Saved.';
+            adminToast(d.message || 'Saved');
+        } catch (e) { alert('Could not save the amounts.'); }
     }
 
     async function onOrderCompanyChange() {
@@ -11434,6 +11565,7 @@
     </script>
     <script src="/admin-look.js"></script>
     <script src="/ppg-split.js"></script>
+    <script src="/spend-targets.js"></script>
     <script src="/purchase-report.js"></script>
     <script src="/accounting-export.js"></script>
     <script src="/support-footer.js"></script>

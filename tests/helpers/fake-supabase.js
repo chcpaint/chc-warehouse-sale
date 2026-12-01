@@ -543,6 +543,8 @@ function createFakeSupabase(seed = {}) {
         inventory_count_sessions: [], inventory_count_lines: [], inventory_transfers: [],
         inventory_drivers: [], kiosk_devices: [], kiosk_badges: [], kiosk_order_access: [],
         inventory_alert_log: [], orders: [], promotions: [], audit_log: [], ai_usage_log: [],
+        // Migration 075: invoice amounts and spend targets.
+        invoice_amounts: [], spend_targets: [],
         repair_kits: [], kit_items: [], company_kit_access: [],
         kit_product_map: [], kit_consumptions: [], kit_submissions: [], kit_submission_counters: [], order_receipts: [], order_receiving_closures: [],
         kit_item_alternatives: [], product_crossover_reference: [],

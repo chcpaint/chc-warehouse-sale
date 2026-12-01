@@ -634,6 +634,9 @@
 
                 <div id="rep-summary" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4"></div>
 
+                <!-- Spend targets by shop: PPG, Sundries, Total; see /spend-targets.js -->
+                <div id="spend-targets" class="mb-4"></div>
+
                 <!-- PPG paint lines vs sundries, by shop / month / item; see /ppg-split.js -->
                 <div id="ppg-split" class="mb-4"></div>
 
@@ -1963,6 +1966,10 @@
         document.getElementById('rep-orders-body').innerHTML = '<tr><td colspan="6" class="px-4 py-6 text-center text-gray-400"><i class="fas fa-spinner fa-spin"></i></td></tr>';
         loadRebateReport(params);
         if (window.PPGS) window.PPGS.loadStore(params, label);
+        if (window.SPT && !document.getElementById('spend-targets').dataset.loaded) {
+            document.getElementById('spend-targets').dataset.loaded = '1';
+            window.SPT.loadStore();
+        }
         try {
             const resp = await apiFetch(`/store/${state.slug}/reports/orders?${params}`);
             const data = await resp.json();
@@ -4082,6 +4089,7 @@
     <script src="/new-look.js"></script>
     <script src="/insights.js"></script>
     <script src="/ppg-split.js"></script>
+    <script src="/spend-targets.js"></script>
     <script src="/purchase-report.js"></script>
     <script src="/accounting-export.js"></script>
     <script src="/support-footer.js"></script>

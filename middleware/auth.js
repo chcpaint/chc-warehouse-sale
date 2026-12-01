@@ -284,6 +284,12 @@ const ORDER_DESK_ALLOW = [
     ['GET', /^\/companies\/[^/]+\/orders\/[^/]+\/followup-invoice$/],
     ['PUT', /^\/companies\/[^/]+\/orders\/[^/]+\/followup-invoice\/waive$/],
     ['PUT', /^\/companies\/[^/]+\/orders\/[^/]+\/close$/],
+    // Whoever uploads an invoice records what it charged (PPG / Sundries
+    // before tax), read from the invoice or typed. requireOrderAccess scopes
+    // it to orders this account can already reach.
+    ['GET', /^\/companies\/[^/]+\/orders\/[^/]+\/invoice-amounts$/],
+    ['POST', /^\/companies\/[^/]+\/orders\/[^/]+\/invoice-amounts\/read$/],
+    ['PUT', /^\/companies\/[^/]+\/orders\/[^/]+\/invoice-amounts$/],
     // Any CHC staff account may adjust pricing on an order (discounts, price
     // matches) and add a note to it -- per Adam, deliberately not fenced
     // beyond ordinary order access. See requireOrderAccess below.

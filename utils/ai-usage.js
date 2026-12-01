@@ -38,6 +38,20 @@ const AI_FEATURES = [
         can_change_data: false,
         human_in_the_loop: 'A person checks and corrects every row; only the normal import, pressed by that person, saves anything.',
         calls_per_use: 1
+    },
+    {
+        key: 'invoice_reading',
+        name: 'Invoice amount reading',
+        plain: 'reading the amounts off an uploaded CHC invoice, in the refinishAI Admin Console, so distributor staff do not have to type them',
+        where: 'refinishAI Admin Console, Orders, Invoice amounts',
+        who: 'Distributor staff only, for orders they can already reach. Never shops or the kiosk.',
+        provider: 'Anthropic (Claude)',
+        key_setting: 'ANTHROPIC_API_KEY',
+        sends: 'The invoice file the distributor uploaded for that order (its number, date, item lines, amounts and totals, and whatever else is printed on it, such as the customer\'s name and address).',
+        does: 'Reads the invoice number, date, line amounts, subtotal, tax and total, and suggests the PPG and Sundries dollars before tax.',
+        can_change_data: false,
+        human_in_the_loop: 'A person checks the suggested amounts against the invoice on screen, corrects anything, and only their Save stores them. Nothing is saved by the reading.',
+        calls_per_use: 1
     }
 ];
 
