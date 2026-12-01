@@ -88,7 +88,7 @@ jobs:
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "Encrypted backup: $(du -h "$name.tar.gz.gpg" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pack.outputs.name }}
           path: |
