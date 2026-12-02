@@ -325,7 +325,7 @@ test('a super admin can adjust pricing on an order, and totals are recomputed se
     assert.equal(res.body.order.price_edited_by, SUPER_ADMIN.id);
     assert.ok(res.body.order.price_edited_at);
     assert.equal(res.body.order.price_edit_reason, 'price match');
-    assert.ok(res.body.order.status_history.some(h => /Pricing adjusted by Sam Super: price match/.test(h.note)));
+    assert.ok(res.body.order.status_history.some(h => /Items adjusted by Sam Super: W-1 \$25\.00 → \$20\.00\. Reason: price match/.test(h.note)));
 });
 
 test('an order-desk account IN the right branch may edit pricing (in ORDER_DESK_ALLOW + requireOrderAccess)', async () => {
@@ -377,6 +377,81 @@ test('pricing edits reject an item with no name, a non-positive quantity, or a n
             .send({ items: bad });
         assert.equal(res.status, 400);
     }
+});
+
+const TWO_LINES = { items: [
+    { product_id: PRODUCT, name: 'Widget', sku: 'W-1', brand: 'PPG', category: 'Clearcoat', quantity: 2, unit_price: 25, subtotal: 50, price_on_request: false },
+    { product_id: null, name: 'Mixing cups', sku: 'DOX273', brand: 'PPG', category: 'PPS/Cans', quantity: 3, unit_price: 10, subtotal: 30, price_on_request: false, was_promo: false }
+], subtotal: 80, tax: 10.4, total: 100.4 };
+const ITEMS_URL = `/api/admin/companies/${CO}/orders/${ORDER}/items`;
+
+test('an item that is not shipping can be removed from the order; totals are recalculated and the change is in the history', async () => {
+    reset({ orderOverrides: TWO_LINES });
+    authAdmin = ORDER_DESK_MARKHAM;
+    const res = await request(adminApp()).put(ITEMS_URL).send({ reason: 'out of stock', items: [
+        { index: 0, product_id: PRODUCT, name: 'Widget', sku: 'W-1', quantity: 2, unit_price: 25 },
+        { index: 1, name: 'Mixing cups', sku: 'DOX273', remove: true }
+    ] });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const o = res.body.order;
+    assert.deepEqual(o.items.map(i => i.sku), ['W-1']);
+    assert.equal(o.subtotal, 50);
+    assert.equal(o.tax, 6.5);
+    assert.match(res.body.message, /1 item removed/);
+    const h = o.status_history[o.status_history.length - 1];
+    assert.match(h.note, /Items adjusted by Dana Desk: removed DOX273 \(qty 3\)\. Reason: out of stock/);
+    assert.deepEqual(h.changes, [{ type: 'removed', sku: 'DOX273', name: 'Mixing cups', quantity: 3, unit_price: 10 }]);
+    const audit = fake.db.audit_log.find(a => a.action === 'order_items_edited');
+    assert.ok(audit, 'audited');
+});
+
+test('after shipping: a quantity is lowered and a price changed to match the invoice; each line keeps its brand and category', async () => {
+    reset({ orderOverrides: { ...TWO_LINES, status: 'shipped', invoice_filename: 'inv.pdf' } });
+    const res = await request(adminApp()).put(ITEMS_URL).send({ items: [
+        { index: 0, product_id: PRODUCT, name: 'Widget', sku: 'W-1', quantity: 1, unit_price: 25 },
+        { index: 1, name: 'Mixing cups', sku: 'DOX273', quantity: 3, unit_price: 9.5 }
+    ] });
+    assert.equal(res.status, 200);
+    const o = res.body.order;
+    assert.equal(o.subtotal, 53.5);
+    assert.equal(o.items[0].brand, 'PPG');
+    assert.equal(o.items[0].category, 'Clearcoat', 'kept, so the line still lands on the right PPG / Sundries invoice');
+    assert.equal(o.items[1].category, 'PPS/Cans');
+    assert.equal(o.items[1].was_promo, false);
+    assert.deepEqual(res.body.changes.map(c => c.type), ['quantity', 'price']);
+    assert.match(o.status_history[o.status_history.length - 1].note, /W-1 qty 2 → 1; DOX273 \$10\.00 → \$9\.50/);
+});
+
+test('quantity 0 also takes a line off, and a line left out of the edit counts as removed', async () => {
+    reset({ orderOverrides: TWO_LINES });
+    let res = await request(adminApp()).put(ITEMS_URL).send({ items: [
+        { index: 0, product_id: PRODUCT, name: 'Widget', sku: 'W-1', quantity: 2, unit_price: 25 },
+        { index: 1, name: 'Mixing cups', sku: 'DOX273', quantity: 0, unit_price: 10 }
+    ] });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.order.items.length, 1);
+    reset({ orderOverrides: TWO_LINES });
+    res = await request(adminApp()).put(ITEMS_URL).send({ items: [{ index: 1, name: 'Mixing cups', sku: 'DOX273', quantity: 3, unit_price: 10 }] });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.order.items.map(i => i.sku), ['DOX273']);
+    assert.deepEqual(res.body.changes, [{ type: 'removed', sku: 'W-1', name: 'Widget', quantity: 2, unit_price: 25 }]);
+});
+
+test('every line cannot be removed: nothing shipping means cancelling the order, not emptying it', async () => {
+    reset({ orderOverrides: TWO_LINES });
+    const res = await request(adminApp()).put(ITEMS_URL).send({ items: [
+        { index: 0, name: 'Widget', sku: 'W-1', remove: true }, { index: 1, name: 'Mixing cups', sku: 'DOX273', remove: true }] });
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /cancel the order/);
+    assert.equal(fake.db.orders[0].items.length, 2);
+});
+
+test('an order-desk account in another branch cannot remove lines either', async () => {
+    reset({ orderOverrides: TWO_LINES });
+    authAdmin = ORDER_DESK_OTHER;
+    const res = await request(adminApp()).put(ITEMS_URL).send({ items: [{ index: 0, name: 'Widget', sku: 'W-1', quantity: 2, unit_price: 25 }] });
+    assert.equal(res.status, 403);
+    assert.equal(fake.db.orders[0].items.length, 2);
 });
 
 test('an empty items list is refused rather than silently emptying the order', async () => {

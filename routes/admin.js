@@ -2552,7 +2552,12 @@ router.put('/companies/:companyId/orders/:orderId/close', requireOrderAccess, as
  * entry in ORDER_DESK_ALLOW), not fenced to admins only: per Adam, "any
  * staff of CHC" should be able to do this.
  *
- * Body: { items: [{ product_id?, name, sku?, quantity, unit_price }], reason? }
+ * Body: { items: [{ index?, product_id?, name, sku?, quantity, unit_price, remove? }], reason? }
+ * A line with remove: true (or quantity 0), or one left out, comes off the
+ * order: the item is not shipping. Staff do this when the order comes in or
+ * after it ships, so the order matches what actually went out. At least one
+ * line must stay (nothing shipping = cancel the order). Each change (removed,
+ * quantity, price) is written to the order history and the audit log.
  * Every line is treated as fully priced by this edit — a price-on-request
  * line that gets a real number here IS priced now, so `price_on_request` is
  * cleared on write rather than left to disagree with the number next to it.
@@ -2567,40 +2572,79 @@ router.put('/companies/:companyId/orders/:orderId/items', requireOrderAccess, as
     try {
         const { companyId, orderId } = req.params;
         const items = Array.isArray(req.body?.items) ? req.body.items : null;
-        const reason = stripHtml(req.body?.reason || '');
+        const reason = stripHtml(req.body?.reason || '').trim().slice(0, 300);
 
         if (!items || !items.length) {
             return res.status(400).json({ error: 'At least one item is required.' });
         }
+        // A line sent with remove: true (or quantity 0) comes off the order:
+        // the item is not shipping. Everything else needs a real quantity/price.
+        const removing = it => it.remove === true || Number(it.quantity) === 0;
         for (const it of items) {
+            if (removing(it)) continue;
             const qty = Number(it.quantity);
             const price = Number(it.unit_price);
             if (!it.name || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
                 return res.status(400).json({ error: 'Each item needs a name, a positive quantity, and a non-negative price.' });
             }
         }
+        if (!items.some(it => !removing(it))) {
+            return res.status(400).json({ error: 'An order needs at least one item. If nothing is shipping, cancel the order instead.' });
+        }
 
         const { data: order, error: oErr } = await supabaseAdmin
             .from('orders')
-            .select('id, order_number, company_id, location_id, contact_email, status, tax_rate, status_history, placed_by_user_id')
+            .select('id, order_number, company_id, location_id, contact_email, status, tax_rate, status_history, placed_by_user_id, items')
             .eq('id', orderId).eq('company_id', companyId).single();
         if (oErr || !order) return res.status(404).json({ error: 'Order not found for this company.' });
 
         const { data: company } = await supabaseAdmin
             .from('companies').select('name, settings').eq('id', companyId).single();
 
-        const verifiedItems = items.map(it => {
+        // Each edited line is matched to the line it was on the order (by its
+        // position, else product, else part number), so what the order already
+        // knew about it -- brand, category, promotion -- is kept. Brand and
+        // category are what put a line on the PPG or the Sundries invoice.
+        const before = Array.isArray(order.items) ? order.items : [];
+        const used = new Set();
+        const originalOf = (it) => {
+            const i = Number.isInteger(it.index) && before[it.index] && !used.has(it.index) ? it.index
+                : before.findIndex((b, n) => !used.has(n) && ((it.product_id && b.product_id === it.product_id) || (!it.product_id && it.sku && b.sku === it.sku)));
+            if (i < 0) return null;
+            used.add(i);
+            return before[i];
+        };
+        const money = n => `$${Number(n || 0).toFixed(2)}`;
+        const label = l => l.sku || l.name || 'item';
+        const changes = [];
+        const verifiedItems = [];
+        for (const it of items) {
+            const was = originalOf(it);
+            if (removing(it)) {
+                if (was) changes.push({ type: 'removed', sku: was.sku || null, name: was.name, quantity: Number(was.quantity) || 0, unit_price: was.unit_price ?? null });
+                continue;
+            }
             const qty = Number(it.quantity);
             const price = Number(it.unit_price);
-            return {
-                product_id: it.product_id || null,
+            const line = {
+                ...(was || {}),
+                product_id: it.product_id || (was && was.product_id) || null,
                 name: stripHtml(it.name),
-                sku: stripHtml(it.sku || ''),
+                sku: stripHtml(it.sku || (was && was.sku) || ''),
                 quantity: qty,
                 unit_price: price,
                 subtotal: Math.round(price * qty * 100) / 100,
                 price_on_request: false
             };
+            verifiedItems.push(line);
+            if (was && Number(was.quantity) !== qty) changes.push({ type: 'quantity', sku: line.sku || null, name: line.name, from: Number(was.quantity), to: qty });
+            if (was && (was.unit_price === null || was.unit_price === undefined || Math.abs(Number(was.unit_price) - price) > 0.0001)) {
+                changes.push({ type: 'price', sku: line.sku || null, name: line.name, from: was.unit_price ?? null, to: price });
+            }
+        }
+        // A line that was on the order but not sent at all is also coming off.
+        before.forEach((b, n) => {
+            if (!used.has(n)) changes.push({ type: 'removed', sku: b.sku || null, name: b.name, quantity: Number(b.quantity) || 0, unit_price: b.unit_price ?? null });
         });
         const subtotal = Math.round(verifiedItems.reduce((s, i) => s + i.subtotal, 0) * 100) / 100;
 
@@ -2618,13 +2662,18 @@ router.put('/companies/:companyId/orders/:orderId/items', requireOrderAccess, as
         const deliveryFee = fees.delivery_fee;
         const total = Math.round((subtotal + tax + fees.total) * 100) / 100;
 
+        // What changed, in words, for the order history the customer and staff read.
+        const summary = changes.map(c => c.type === 'removed' ? `removed ${label(c)} (qty ${c.quantity})`
+            : c.type === 'quantity' ? `${label(c)} qty ${c.from} → ${c.to}`
+            : `${label(c)} ${c.from === null ? 'priced' : money(c.from) + ' →'} ${money(c.to)}`).join('; ');
         const now = new Date().toISOString();
         const statusHistory = order.status_history || [];
         statusHistory.push({
             status: order.status,
             timestamp: now,
-            note: `Pricing adjusted by ${req.admin.name || req.admin.email}${reason ? `: ${reason}` : ''}`,
-            updated_by: req.admin.email
+            note: `Items adjusted by ${req.admin.name || req.admin.email}${summary ? `: ${summary}` : ''}${reason ? `. Reason: ${reason}` : ''}`,
+            updated_by: req.admin.email,
+            changes
         });
 
         const { data: updated, error: updErr } = await supabaseAdmin
@@ -2642,12 +2691,13 @@ router.put('/companies/:companyId/orders/:orderId/items', requireOrderAccess, as
             .single();
         if (updErr) throw updErr;
 
-        await logAction(req.admin.id, 'order_pricing_edited', 'order', orderId, { reason, subtotal, tax, delivery_fee: deliveryFee, fuel_surcharge: fees.fuel_surcharge, total }, req.ip);
+        await logAction(req.admin.id, 'order_items_edited', 'order', orderId, { reason, changes, subtotal, tax, delivery_fee: deliveryFee, fuel_surcharge: fees.fuel_surcharge, total }, req.ip);
 
-        res.json({ message: 'Pricing updated.', order: updated });
+        const removed = changes.filter(c => c.type === 'removed').length;
+        res.json({ message: removed ? `Order updated: ${removed} item${removed === 1 ? '' : 's'} removed. Totals recalculated.` : 'Order updated. Totals recalculated.', order: updated, changes });
     } catch (err) {
-        console.error('Order pricing edit error:', err);
-        res.status(500).json({ error: 'Failed to update pricing.' });
+        console.error('Order items edit error:', err);
+        res.status(500).json({ error: 'Failed to update the order.' });
     }
 });
 
