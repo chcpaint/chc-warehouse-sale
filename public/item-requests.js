@@ -377,21 +377,44 @@
             var q = (data.requests || []).find(function (x) { return x.id === id; });
             if (!q) return;
             var done = to === 'complete';
-            var m = modal('<h3 class="text-xl font-bold mb-1">' + (done ? 'Complete: added to their catalog' : 'Can’t supply') + '</h3>' +
+            var canAdd = !!data.can_add_products;
+            // Complete = "it is on your list, order it". The button stays off
+            // until the request is linked to an item on their list, and the
+            // server checks the same thing, so a shop is never told it can
+            // order something that is not there yet.
+            var m = modal('<h3 class="text-xl font-bold mb-1">' + (done ? 'Complete: on their list, ready to order' : 'Can’t supply') + '</h3>' +
                 '<p class="text-sm text-gray-500 mb-4">' + esc(q.company_name) + ' asked for <strong>' + esc(q.item_name) + '</strong>' + (q.part_number ? ' (' + esc(q.part_number) + ')' : '') + '.</p>' +
-                (done ? '<label for="irc-find" class="block text-sm font-semibold text-gray-700 mb-1">Link the item on their list <span class="font-normal text-gray-400">(shows an Add to cart button)</span></label>' +
+                (done ? '<label for="irc-find" class="block text-sm font-semibold text-gray-700 mb-1">1. Find it on their list</label>' +
                     '<input id="irc-find" type="search" class="w-full border rounded-lg px-3 py-2" placeholder="Search their list by name or part number" value="' + esc(q.part_number || '') + '">' +
-                    '<div data-results class="mt-2 space-y-1 max-h-48 overflow-y-auto"></div><input type="hidden" id="irc-product">' +
-                    '<p class="text-xs text-gray-500 mt-1">Add the item to their list first if it isn’t there (Products, or Customer Pricing).</p>' : '') +
+                    '<div data-results class="mt-2 space-y-1 max-h-48 overflow-y-auto"></div><input type="hidden" id="irc-product" value="' + esc(q.product_id || '') + '">' +
+                    (canAdd
+                        ? '<details data-master class="mt-3 rounded-lg border border-blue-200 bg-blue-50/50 p-3"' + '><summary class="text-sm font-semibold text-blue-800 cursor-pointer">Not on their list? Add it from the CHC master list</summary>' +
+                          '<input id="irc-mfind" type="search" class="mt-2 w-full border rounded-lg px-3 py-2 bg-white" placeholder="Search the master list by part number, barcode or name" value="' + esc(q.part_number || q.item_name || '') + '">' +
+                          '<div data-mresults class="mt-2 space-y-1 max-h-48 overflow-y-auto"></div>' +
+                          '<div data-madd class="hidden mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">' +
+                          '<div><label for="irc-mprice" class="block text-xs font-semibold text-gray-600 mb-1">Their price ($)</label><input id="irc-mprice" type="number" min="0" step="0.01" class="w-full border rounded-lg px-3 py-2 bg-white"></div>' +
+                          '<div><label for="irc-mcat" class="block text-xs font-semibold text-gray-600 mb-1">Category on their list</label><input id="irc-mcat" list="irc-mcats" class="w-full border rounded-lg px-3 py-2 bg-white" placeholder="Choose or type"><datalist id="irc-mcats"></datalist></div>' +
+                          '<p class="sm:col-span-2 text-xs text-gray-500" data-mhint></p></div></details>'
+                        : '<p class="text-xs text-gray-600 mt-2 rounded-lg bg-amber-50 border border-amber-200 p-2">Not on their list yet? Leave this request open. A CHC admin adds it to their list and completes it. The customer is only told it is ready once it is on their list.</p>') : '') +
                 '<label for="irc-note" class="block text-sm font-semibold text-gray-700 mt-4 mb-1">' + (done ? 'Note to the customer (optional)' : 'Why (the customer sees this)') + '</label>' +
                 '<textarea id="irc-note" rows="3" maxlength="1000" class="w-full border rounded-lg px-3 py-2" placeholder="' + (done ? 'e.g. Added at $90.99 each' : 'e.g. Discontinued by the maker; try X instead') + '"></textarea>' +
-                '<label class="flex items-center gap-2 mt-3 text-sm"><input type="checkbox" id="irc-notify" checked> Email the customer' + (q.requested_by_email ? ' (' + esc(q.requested_by_email) + ')' : ' (the shop’s contacts)') + '</label>' +
+                '<label class="flex items-center gap-2 mt-3 text-sm"><input type="checkbox" id="irc-notify" checked> Email the customer' + (q.requested_by_email ? ' (' + esc(q.requested_by_email) + ')' : ' (the shop’s contacts)') + (done ? ' that it is ready to order' : '') + '</label>' +
                 '<p data-err class="hidden mt-2 text-sm text-red-700"></p>' +
                 '<div class="mt-5 flex justify-end gap-2"><button type="button" data-x class="px-4 py-2 rounded-lg bg-gray-100">Cancel</button>' +
-                '<button type="button" data-ok class="px-4 py-2 rounded-lg text-white font-semibold ' + (done ? 'bg-green-700 hover:bg-green-800' : 'bg-gray-700 hover:bg-gray-800') + '">' + (done ? 'Mark complete' : 'Mark can’t supply') + '</button></div>');
+                '<button type="button" data-ok class="px-4 py-2 rounded-lg text-white font-semibold disabled:opacity-40 disabled:cursor-not-allowed ' + (done ? 'bg-green-700 hover:bg-green-800' : 'bg-gray-700 hover:bg-gray-800') + '">' + (done ? 'Mark complete' : 'Mark can’t supply') + '</button></div>');
             m.box.querySelector('[data-x]').addEventListener('click', m.close);
+            var ok = m.box.querySelector('[data-ok]');
+            var err = function (t) { var e = m.box.querySelector('[data-err]'); e.textContent = t; e.classList.toggle('hidden', !t); };
+            var picked = null;   // a master-list item chosen to add
+            var hid = done ? m.box.querySelector('#irc-product') : null;
+            var refresh = function () {
+                if (!done) return;
+                if (picked) { ok.disabled = false; ok.textContent = picked.already_in_catalogue ? 'Link it and mark complete' : 'Add to their list and mark complete'; }
+                else { ok.disabled = !hid.value; ok.textContent = 'Mark complete'; }
+                ok.title = ok.disabled ? 'Link the item on their list first' : '';
+            };
             if (done) {
-                var find = m.box.querySelector('#irc-find'), results = m.box.querySelector('[data-results]'), hid = m.box.querySelector('#irc-product');
+                var find = m.box.querySelector('#irc-find'), results = m.box.querySelector('[data-results]');
                 var tt = null;
                 var search = async function () {
                     var term = find.value.trim();
@@ -399,24 +422,78 @@
                     var r = await req('/products?' + new URLSearchParams({ company_id: q.company_id, q: term }).toString());
                     var d = await readJson(r);
                     results.innerHTML = (d.products || []).map(function (p) {
-                        return '<label class="flex items-center gap-2 text-sm p-1.5 rounded hover:bg-gray-50 cursor-pointer"><input type="radio" name="irc-pick" value="' + esc(p.id) + '">' +
+                        return '<label class="flex items-center gap-2 text-sm p-1.5 rounded hover:bg-gray-50 cursor-pointer"><input type="radio" name="irc-pick" value="' + esc(p.id) + '"' + (p.id === hid.value ? ' checked' : '') + '>' +
                             '<span class="flex-1 min-w-0 truncate">' + esc(p.name) + ' <span class="text-gray-400">' + esc(p.sku || '') + '</span></span>' +
                             '<span class="text-gray-500 tabular-nums">' + (p.price_on_request ? 'Call' : money(p.price)) + '</span></label>';
-                    }).join('') || '<p class="text-xs text-gray-500">Nothing on their list matches.</p>';
-                    results.querySelectorAll('input[name=irc-pick]').forEach(function (i) { i.addEventListener('change', function () { hid.value = i.value; }); });
+                    }).join('') || '<p class="text-xs text-gray-500">Nothing on their list matches' + (canAdd ? '. Add it from the master list below.' : '.') + '</p>';
+                    results.querySelectorAll('input[name=irc-pick]').forEach(function (i) {
+                        i.addEventListener('change', function () { hid.value = i.value; picked = null; clearMaster(); refresh(); });
+                    });
+                    if (canAdd && !(d.products || []).length) { var det = m.box.querySelector('[data-master]'); if (det && !det.open) { det.open = true; msearch(); } }
                 };
                 find.addEventListener('input', function () { clearTimeout(tt); tt = setTimeout(search, 250); });
                 search();
+
+                var mfind = m.box.querySelector('#irc-mfind'), mres = m.box.querySelector('[data-mresults]'), madd = m.box.querySelector('[data-madd]');
+                var mitems = [];
+                var clearMaster = function () { if (!mres) return; mres.querySelectorAll('input[name=irc-mpick]').forEach(function (i) { i.checked = false; }); madd.classList.add('hidden'); };
+                var msearch = async function () {
+                    if (!mfind) return;
+                    var term = mfind.value.trim();
+                    if (term.length < 2) { mres.innerHTML = ''; return; }
+                    var r = await req('/' + encodeURIComponent(id) + '/master?' + new URLSearchParams({ q: term }).toString());
+                    var d = await readJson(r);
+                    if (!r.ok) { mres.innerHTML = '<p class="text-xs text-red-700">' + esc(d.error || 'Could not search the master list.') + '</p>'; return; }
+                    mitems = d.items || [];
+                    m.box.querySelector('#irc-mcats').innerHTML = (d.categories || []).map(function (c) { return '<option value="' + esc(c) + '">'; }).join('');
+                    mres.innerHTML = mitems.map(function (p, n) {
+                        return '<label class="flex items-center gap-2 text-sm p-1.5 rounded hover:bg-white cursor-pointer"><input type="radio" name="irc-mpick" value="' + n + '">' +
+                            '<span class="flex-1 min-w-0 truncate">' + esc(p.name) + ' <span class="text-gray-400">' + esc(p.sku || '') + (p.brand ? ' · ' + esc(p.brand) : '') + '</span></span>' +
+                            (p.already_in_catalogue ? '<span class="text-xs text-green-700">On their list</span>' : '<span class="text-gray-500 tabular-nums">list ' + money(p.suggested_price) + '</span>') + '</label>';
+                    }).join('') || '<p class="text-xs text-gray-500">Nothing on the master list matches.</p>';
+                    mres.querySelectorAll('input[name=irc-mpick]').forEach(function (i) {
+                        i.addEventListener('change', function () {
+                            picked = mitems[Number(i.value)];
+                            hid.value = '';
+                            results.querySelectorAll('input[name=irc-pick]').forEach(function (x) { x.checked = false; });
+                            madd.classList.toggle('hidden', picked.already_in_catalogue);
+                            m.box.querySelector('#irc-mprice').value = picked.suggested_price != null ? Number(picked.suggested_price).toFixed(2) : '';
+                            m.box.querySelector('[data-mhint]').textContent = 'The list price is a starting point. Use this customer’s price.' + (picked.barcode ? ' Its barcode (' + picked.barcode + ') is added too.' : '');
+                            refresh();
+                        });
+                    });
+                };
+                if (mfind) {
+                    var mt = null;
+                    mfind.addEventListener('input', function () { clearTimeout(mt); mt = setTimeout(msearch, 250); });
+                    m.box.querySelector('[data-master]').addEventListener('toggle', function (e) { if (e.target.open && !mres.innerHTML) msearch(); });
+                }
+                refresh();
             }
-            m.box.querySelector('[data-ok]').addEventListener('click', async function () {
-                var body = { status: to, staff_note: m.box.querySelector('#irc-note').value, notify: m.box.querySelector('#irc-notify').checked };
-                if (done && m.box.querySelector('#irc-product').value) body.product_id = m.box.querySelector('#irc-product').value;
-                var r = await req('/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(body) });
-                var d = await readJson(r);
-                if (!r.ok) { var e = m.box.querySelector('[data-err]'); e.textContent = d.error || 'That did not save.'; e.classList.remove('hidden'); return; }
-                m.close();
-                if (opts.toast) opts.toast(d.message || 'Saved.');
-                load();
+            ok.addEventListener('click', async function () {
+                err('');
+                ok.disabled = true;
+                try {
+                    if (done && picked) {
+                        var price = m.box.querySelector('#irc-mprice').value;
+                        if (!picked.already_in_catalogue && (price === '' || Number(price) < 0)) { err('Enter their price for this item.'); return; }
+                        var ar = await req('/' + encodeURIComponent(id) + '/add-from-master', { method: 'POST', body: JSON.stringify({
+                            library_id: picked.id, price: price === '' ? null : Number(price), category: m.box.querySelector('#irc-mcat').value }) });
+                        var ad = await readJson(ar);
+                        if (!ar.ok) { err(ad.error || 'Could not add it to their list.'); return; }
+                        hid.value = ad.product.id;
+                        picked = null;
+                        if (opts.toast) opts.toast(ad.message || 'Added to their list.');
+                    }
+                    var body = { status: to, staff_note: m.box.querySelector('#irc-note').value, notify: m.box.querySelector('#irc-notify').checked };
+                    if (done && hid.value) body.product_id = hid.value;
+                    var r = await req('/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(body) });
+                    var d = await readJson(r);
+                    if (!r.ok) { err(d.error || 'That did not save.'); return; }
+                    m.close();
+                    if (opts.toast) opts.toast(d.message || 'Saved.');
+                    load();
+                } finally { if (document.body.contains(ok)) refresh(); if (!done) ok.disabled = false; }
             });
         }
 

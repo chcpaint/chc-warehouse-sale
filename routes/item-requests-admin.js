@@ -7,6 +7,11 @@
  *                             (?status=open|complete|cannot_supply|all, ?company_id=, ?q=)
  *   POST /                    enter a request for a customer who called, emailed or texted
  *   PUT  /:id                 close it: { status: complete|cannot_supply|open, product_id?, staff_note?, notify? }
+ *                             Complete needs the request linked to an item that is on
+ *                             the customer's list and switched on; only then is the
+ *                             customer emailed "ready to order".
+ *   GET  /:id/master          search CHC's master list for the item (full admins)
+ *   POST /:id/add-from-master add it to the customer's list and link it, one step (full admins)
  *   GET  /count               how many are waiting (sidebar badge)
  *   GET  /customers           customers + shops for the request form's pickers
  *   GET  /products            search a customer's list to link the item (?company_id=, ?q=)
@@ -28,6 +33,7 @@ const { companyInScope, staffLocationIds, staffDistributorId, isHeadOffice } = r
 const { resolveOrderRecipients } = require('../utils/recipients');
 const { sendItemRequestNew, sendItemRequestClosed } = require('../utils/email');
 const IR = require('../utils/item-requests');
+const { libraryTableForCompany } = require('../utils/library-scope');
 
 const router = express.Router();
 
@@ -65,6 +71,14 @@ async function visibleCompanyIds(req) {
     }
     return req.admin.company_id ? [req.admin.company_id] : [];
 }
+
+/** Putting an item on a customer's list (and setting its price) is a full admin's job, not the order desk's. */
+function canAddProducts(req) {
+    return !!req.admin && ['super_admin', 'admin'].includes(req.admin.role);
+}
+
+const skuKey = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const displayName = (n) => String(n || '').replace(/^\s*\*\s*/, '').trim();
 
 async function canSee(req, companyId) {
     if (!isValidUUID(companyId)) return false;
@@ -169,7 +183,7 @@ router.get('/', async (req, res) => {
         const status = String(req.query.status || 'open');
         const coList = await scopedCompanies(req);
         const coIds = coList.map(c => c.id);
-        if (!coIds.length) return res.json({ requests: [], counts: { open: 0 }, companies: [] });
+        if (!coIds.length) return res.json({ requests: [], counts: { open: 0 }, companies: [], can_add_products: canAddProducts(req) });
 
         let q = supabaseAdmin.from('item_requests').select(IR.COLUMNS).in('company_id', coIds)
             .order('created_at', { ascending: false }).limit(300);
@@ -207,7 +221,7 @@ router.get('/', async (req, res) => {
             .in('company_id', coIds).order('name');
         const shops = {};
         (allLocs || []).filter(l => l.is_active !== false).forEach(l => { (shops[l.company_id] = shops[l.company_id] || []).push({ id: l.id, name: l.name }); });
-        res.json({ requests: out, counts: { open: openCount || 0 },
+        res.json({ requests: out, counts: { open: openCount || 0 }, can_add_products: canAddProducts(req),
             companies: coList.map(c => ({ id: c.id, name: c.name, locations: shops[c.id] || [] })) });
     } catch (err) {
         console.error('Item requests admin list error:', err);
@@ -287,6 +301,28 @@ router.put('/:id', async (req, res) => {
             product = data;
         }
 
+        // Complete means "it is on your list, order it", and that is what the
+        // customer is emailed. So it is only allowed once the request is linked
+        // to an item that really is on this customer's list and switched on.
+        // Without this a request could be closed (and the shop told it can
+        // order) before anyone had added the item -- IR-7, CHC157-19, Dec 2026.
+        if (status === 'complete') {
+            let linked = product;
+            if (!linked && row.product_id) {
+                const { data } = await supabaseAdmin.from('products').select('id, sku, name, is_active, company_id')
+                    .eq('id', row.product_id).eq('company_id', row.company_id).maybeSingle();
+                linked = data || null;
+            }
+            if (!linked) {
+                return res.status(400).json({ code: 'needs_product',
+                    error: 'Link the item on their list first. If it is not on their list yet, add it (Add from master list), or leave the request open for a CHC admin. The customer is only told it is ready once it is on their list.' });
+            }
+            if (linked.is_active === false) {
+                return res.status(400).json({ code: 'product_off',
+                    error: `${linked.name} is switched off on their list, so they cannot order it. Switch it on first.` });
+            }
+        }
+
         const now = new Date().toISOString();
         const update = status === 'open'
             ? { status, closed_at: null, closed_by_admin_id: null, closed_by_name: null, updated_at: now }
@@ -325,6 +361,125 @@ router.put('/:id', async (req, res) => {
     } catch (err) {
         console.error('Item request close error:', err);
         res.status(500).json({ error: 'Could not update the request.' });
+    }
+});
+
+// ----------------------------------------------------------------------------
+// ADD IT TO THEIR LIST FROM THE MASTER LIST, IN ONE STEP (full admins)
+// ----------------------------------------------------------------------------
+/**
+ * GET /:id/master?q=   search CHC's master list (the Item Library) for this
+ * request's customer. Says which items are already on their list, and gives the
+ * customer's own categories so the new item can sit with its neighbours.
+ */
+router.get('/:id/master', requireFullAdmin, async (req, res) => {
+    try {
+        const row = await loadRequest(req);
+        if (!row) return res.status(404).json({ error: 'Request not found.' });
+        const term = IR.clean(req.query.q, 120);
+        let items = [];
+        if (term.length >= 2) {
+            const { data, error } = await supabaseAdmin.rpc('search_item_library', {
+                p_company_id: row.company_id, p_query: term, p_vendors: null, p_only_new: false,
+                p_limit: 20, p_offset: 0, p_lines: null
+            });
+            if (error) throw error;
+            items = (data || []).map(r => ({
+                id: r.id, sku: r.sku, name: displayName(r.name), brand: r.brand || r.vendor_code || null,
+                barcode: r.barcode || null, unit: r.unit, case_qty: r.case_qty, suggested_price: r.list_price,
+                already_in_catalogue: !!r.already_in_catalogue, existing_product_id: r.existing_product_id || null
+            }));
+        }
+        const { data: cats } = await supabaseAdmin.from('products').select('category').eq('company_id', row.company_id);
+        const categories = [...new Set((cats || []).map(c => c.category).filter(Boolean))].sort();
+        res.json({ items, categories });
+    } catch (err) {
+        console.error('Item request master search error:', err);
+        res.status(500).json({ error: 'Could not search the master list.' });
+    }
+});
+
+/**
+ * POST /:id/add-from-master  { library_id, price, price_on_request?, category? }
+ * Puts the master item on this customer's list at the price given, with its
+ * barcode, and links it to the request. Does not close the request or email
+ * anyone; the console then marks it complete in the same click.
+ * If the customer already has that part number, that item is linked instead
+ * (and switched back on if it was off), so a part number is never duplicated.
+ */
+router.post('/:id/add-from-master', requireFullAdmin, async (req, res) => {
+    try {
+        const row = await loadRequest(req);
+        if (!row) return res.status(404).json({ error: 'Request not found.' });
+        if (row.status === 'cannot_supply') return res.status(400).json({ error: 'Reopen the request first.' });
+        const b = req.body || {};
+        if (!isValidUUID(b.library_id)) return res.status(400).json({ error: 'Choose an item from the master list.' });
+
+        const lib = await libraryTableForCompany(row.company_id);
+        const { data: item, error: libErr } = await lib
+            .select('id, sku, sku_key, name, brand, vendor_code, barcode, unit, case_qty, list_price')
+            .eq('id', b.library_id).maybeSingle();
+        if (libErr) throw libErr;
+        if (!item) return res.status(404).json({ error: 'That item is not on the master list.' });
+
+        const { data: existing } = await supabaseAdmin.from('products').select('id, sku, name, is_active').eq('company_id', row.company_id);
+        const key = item.sku_key || skuKey(item.sku);
+        const already = (existing || []).find(p => skuKey(p.sku) === key);
+
+        let product;
+        let message;
+        if (already) {
+            if (already.is_active === false) {
+                const { error } = await supabaseAdmin.from('products').update({ is_active: true, updated_at: new Date().toISOString() }).eq('id', already.id);
+                if (error) throw error;
+                message = `${already.sku} was already on their list but switched off. It is switched on and linked.`;
+            } else {
+                message = `${already.sku} is already on their list. Linked it.`;
+            }
+            product = { id: already.id, sku: already.sku, name: already.name };
+        } else {
+            const onRequest = b.price_on_request === true;
+            const price = Number(b.price);
+            if (!onRequest && (b.price === undefined || b.price === null || b.price === '' || !Number.isFinite(price) || price < 0 || price > 1000000)) {
+                return res.status(400).json({ error: 'Enter their price for this item.', suggested_price: item.list_price });
+            }
+            const category = IR.clean(b.category, 100) || null;
+            const { data: created, error: insErr } = await supabaseAdmin.from('products').insert({
+                company_id: row.company_id, sku: item.sku, name: displayName(item.name).slice(0, 200),
+                brand: String(item.brand || item.vendor_code || 'Other').slice(0, 100), category,
+                price: onRequest ? 0 : Math.round(price * 100) / 100, price_on_request: onRequest,
+                unit: String(item.unit || 'each').toLowerCase().slice(0, 40),
+                case_qty: Number.isFinite(Number(item.case_qty)) ? Math.max(1, Math.round(Number(item.case_qty))) : 1,
+                is_active: true,
+                metadata: { added_from: 'item_request', item_request_id: row.id, item_library_id: item.id }
+            }).select('id, sku, name').single();
+            if (insErr) throw insErr;
+            product = created;
+
+            // Its barcode too, unless another item of theirs already scans as it.
+            if (item.barcode) {
+                const ids = (existing || []).map(p => p.id);
+                let clash = false;
+                if (ids.length) {
+                    const { data: bcs } = await supabaseAdmin.from('product_barcodes').select('id').in('product_id', ids).eq('barcode', item.barcode);
+                    clash = !!(bcs && bcs.length);
+                }
+                if (!clash) {
+                    await supabaseAdmin.from('product_barcodes').insert({ product_id: created.id, barcode: item.barcode,
+                        symbology: 'upc_a', is_primary: true, source: 'item_library', is_internal: false });
+                }
+            }
+            message = `${created.sku} added to their list${onRequest ? ' (price on request)' : ` at $${(Math.round(price * 100) / 100).toFixed(2)}`}.`;
+        }
+
+        const { error: linkErr } = await supabaseAdmin.from('item_requests')
+            .update({ product_id: product.id, updated_at: new Date().toISOString() }).eq('id', row.id);
+        if (linkErr) throw linkErr;
+        await logAction(req, 'item_request_product_added', row.id, { sku: product.sku, product_id: product.id, existing: !!already, library_id: item.id });
+        res.status(already ? 200 : 201).json({ message, product, existing: !!already });
+    } catch (err) {
+        console.error('Item request add-from-master error:', err);
+        res.status(500).json({ error: 'Could not add the item to their list.' });
     }
 });
 

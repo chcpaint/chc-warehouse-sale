@@ -308,3 +308,109 @@ test('the request form’s customer picker: everyone for head office, only their
     const desk = await request(app()).get('/api/admin/item-requests/customers');
     assert.deepEqual(desk.body.companies.map(c => c.name), ['Weins']);
 });
+
+// ---------------------------------------------------------------------------
+// Complete only once it is really on their list (IR-7, Dec 2026), and adding
+// it from the master list in one step.
+// ---------------------------------------------------------------------------
+const LIB = '77777777-7777-4777-8777-777777777701';
+const LIB_DUP = '77777777-7777-4777-8777-777777777702';
+const REQ = '66666666-6666-4666-8666-666666666611';
+function withRequest(extra = {}) {
+    fake.db.item_requests.push({ id: REQ, request_no: 7, company_id: CO, location_id: LOC, status: 'open',
+        item_name: 'Tool & Equipment Cleaner 5Gal', part_number: 'CHC157-19', requested_by_email: 'bill@example.invalid',
+        photos: [], created_at: '2026-12-02T15:09:43Z', ...extra });
+    fake.db.item_library.push(
+        { id: LIB, distributor_id: DIST, sku: 'CHC157-19', sku_key: 'CHC15719', name: '* Tool & Equipment Cleaner 5Gal', brand: null,
+          vendor_code: 'CHC', barcode: '621301550430', unit: 'EACH', case_qty: 1, list_price: 79.99, is_active: true },
+        { id: LIB_DUP, distributor_id: DIST, sku: 'MMM-05887', sku_key: 'MMM05887', name: '3M EZ Sand', brand: '3M',
+          vendor_code: 'MMM', barcode: null, unit: 'each', case_qty: 1, list_price: 99, is_active: true });
+}
+const URL7 = `/api/admin/item-requests/${REQ}`;
+
+test('THE IR-7 BUG: Complete with nothing linked is refused, and the customer is not told it is ready', async () => {
+    reset(); withRequest();
+    const r = await request(app()).put(URL7).send({ status: 'complete', staff_note: '79.99' });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.code, 'needs_product');
+    assert.equal(rows()[0].status, 'open');
+    assert.equal(rows()[0].customer_notified_at, undefined);
+    assert.equal(mail.closed.length, 0);
+});
+
+test('an item that is switched off on their list cannot be used to complete a request', async () => {
+    reset(); withRequest();
+    fake.db.products[0].is_active = false;
+    const r = await request(app()).put(URL7).send({ status: 'complete', product_id: PROD });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.code, 'product_off');
+    assert.equal(mail.closed.length, 0);
+});
+
+test('a request already linked to an item on their list can be completed without picking it again', async () => {
+    reset(); withRequest({ product_id: PROD });
+    const r = await request(app()).put(URL7).send({ status: 'complete' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(mail.closed.length, 1);
+    assert.equal(mail.closed[0].product.sku, 'MMM05887');
+});
+
+test('one step: a full admin adds the master item at their price, with its barcode, and links it; nobody is emailed until Complete', async () => {
+    reset(); withRequest();
+    const s = await request(app()).get(`${URL7}/master?q=CHC157`);
+    assert.equal(s.status, 200, JSON.stringify(s.body));
+    const hit = s.body.items.find(i => i.id === LIB);
+    assert.ok(hit, 'found in the master list');
+    assert.equal(hit.name, 'Tool & Equipment Cleaner 5Gal', 'the leading "* " is not shown');
+    assert.equal(hit.already_in_catalogue, false);
+
+    assert.equal((await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB })).status, 400, 'a price is needed');
+    const a = await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB, price: 79.99, category: 'Solvents/Chemicals' });
+    assert.equal(a.status, 201, JSON.stringify(a.body));
+    const p = fake.db.products.find(x => x.sku === 'CHC157-19');
+    assert.equal(p.company_id, CO);
+    assert.equal(p.price, 79.99);
+    assert.equal(p.category, 'Solvents/Chemicals');
+    assert.equal(p.name, 'Tool & Equipment Cleaner 5Gal');
+    assert.equal(p.is_active, true);
+    assert.equal(fake.db.product_barcodes.find(b => b.product_id === p.id).barcode, '621301550430');
+    assert.equal(rows()[0].product_id, p.id);
+    assert.equal(rows()[0].status, 'open', 'adding does not close the request');
+    assert.equal(mail.closed.length, 0, 'and does not email anyone');
+
+    const c = await request(app()).put(URL7).send({ status: 'complete' });
+    assert.equal(c.status, 200);
+    assert.equal(mail.closed.length, 1);
+    assert.equal(mail.closed[0].product.sku, 'CHC157-19');
+});
+
+test('adding a part number they already have links that item (switching it back on) instead of making a duplicate', async () => {
+    reset(); withRequest();
+    fake.db.products[0].is_active = false;
+    const a = await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB_DUP, price: 1 });
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    assert.equal(a.body.existing, true);
+    assert.equal(fake.db.products.filter(x => x.company_id === CO).length, 1);
+    assert.equal(fake.db.products[0].is_active, true);
+    assert.equal(fake.db.products[0].price, 109.99, 'their price is left alone');
+    assert.equal(rows()[0].product_id, PROD);
+});
+
+test('the order desk can complete a linked request but cannot add items to a customer’s list', async () => {
+    reset(); withRequest();
+    admin = { id: 'd1', role: 'order_desk', name: 'Eric', company_ids: [CO], loc_ids: [LOC] };
+    const list = await request(app()).get('/api/admin/item-requests');
+    assert.equal(list.body.can_add_products, false);
+    assert.equal((await request(app()).get(`${URL7}/master?q=CHC157`)).status, 403);
+    assert.equal((await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB, price: 79.99 })).status, 403);
+    assert.equal(fake.db.products.length, 1);
+    assert.equal((await request(app()).put(URL7).send({ status: 'complete' })).status, 400, 'still nothing on their list');
+    assert.equal((await request(app()).put(URL7).send({ status: 'complete', product_id: PROD })).status, 200);
+});
+
+test('a master item can only be added for a customer this account can see', async () => {
+    reset(); withRequest({ company_id: CO2, location_id: LOC2 });
+    admin = { id: 'a2', role: 'admin', name: 'Other admin', company_id: CO };
+    assert.equal((await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB, price: 79.99 })).status, 404);
+    assert.equal(fake.db.products.length, 1);
+});
