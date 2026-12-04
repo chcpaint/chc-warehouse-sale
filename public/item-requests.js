@@ -378,6 +378,7 @@
             if (!q) return;
             var done = to === 'complete';
             var canAdd = !!data.can_add_products;
+            var canPrice = !!data.can_set_price;
             // Complete = "it is on your list, order it". The button stays off
             // until the request is linked to an item on their list, and the
             // server checks the same thing, so a shop is never told it can
@@ -392,10 +393,10 @@
                           '<input id="irc-mfind" type="search" class="mt-2 w-full border rounded-lg px-3 py-2 bg-white" placeholder="Search the master list by part number, barcode or name" value="' + esc(q.part_number || q.item_name || '') + '">' +
                           '<div data-mresults class="mt-2 space-y-1 max-h-48 overflow-y-auto"></div>' +
                           '<div data-madd class="hidden mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">' +
-                          '<div><label for="irc-mprice" class="block text-xs font-semibold text-gray-600 mb-1">Their price ($)</label><input id="irc-mprice" type="number" min="0" step="0.01" class="w-full border rounded-lg px-3 py-2 bg-white"></div>' +
+                          '<div><label for="irc-mprice" class="block text-xs font-semibold text-gray-600 mb-1">Their price ($)</label><input id="irc-mprice" type="number" min="0" step="0.01" class="w-full border rounded-lg px-3 py-2 bg-white disabled:bg-gray-100 disabled:text-gray-600"' + (canPrice ? '' : ' disabled title="Added at the master list price. A branch manager can change it on Customer Pricing."') + '></div>' +
                           '<div><label for="irc-mcat" class="block text-xs font-semibold text-gray-600 mb-1">Category on their list</label><input id="irc-mcat" list="irc-mcats" class="w-full border rounded-lg px-3 py-2 bg-white" placeholder="Choose or type"><datalist id="irc-mcats"></datalist></div>' +
                           '<p class="sm:col-span-2 text-xs text-gray-500" data-mhint></p></div></details>'
-                        : '<p class="text-xs text-gray-600 mt-2 rounded-lg bg-amber-50 border border-amber-200 p-2">Not on their list yet? Leave this request open. A CHC admin adds it to their list and completes it. The customer is only told it is ready once it is on their list.</p>') : '') +
+                        : '<p class="text-xs text-gray-600 mt-2 rounded-lg bg-amber-50 border border-amber-200 p-2">Not on their list yet? Leave this request open for a CHC admin. The customer is only told it is ready once it is on their list.</p>') : '') +
                 '<label for="irc-note" class="block text-sm font-semibold text-gray-700 mt-4 mb-1">' + (done ? 'Note to the customer (optional)' : 'Why (the customer sees this)') + '</label>' +
                 '<textarea id="irc-note" rows="3" maxlength="1000" class="w-full border rounded-lg px-3 py-2" placeholder="' + (done ? 'e.g. Added at $90.99 each' : 'e.g. Discontinued by the maker; try X instead') + '"></textarea>' +
                 '<label class="flex items-center gap-2 mt-3 text-sm"><input type="checkbox" id="irc-notify" checked> Email the customer' + (q.requested_by_email ? ' (' + esc(q.requested_by_email) + ')' : ' (the shop’s contacts)') + (done ? ' that it is ready to order' : '') + '</label>' +
@@ -458,7 +459,7 @@
                             results.querySelectorAll('input[name=irc-pick]').forEach(function (x) { x.checked = false; });
                             madd.classList.toggle('hidden', picked.already_in_catalogue);
                             m.box.querySelector('#irc-mprice').value = picked.suggested_price != null ? Number(picked.suggested_price).toFixed(2) : '';
-                            m.box.querySelector('[data-mhint]').textContent = 'The list price is a starting point. Use this customer’s price.' + (picked.barcode ? ' Its barcode (' + picked.barcode + ') is added too.' : '');
+                            m.box.querySelector('[data-mhint]').textContent = (canPrice ? 'The list price is a starting point. Use this customer’s price.' : (picked.suggested_price == null ? 'This item has no list price, so a branch manager needs to add it.' : 'Added at the master list price. A branch manager can change it later on Customer Pricing.')) + (picked.barcode ? ' Its barcode (' + picked.barcode + ') is added too.' : '');
                             refresh();
                         });
                     });

@@ -396,16 +396,52 @@ test('adding a part number they already have links that item (switching it back 
     assert.equal(rows()[0].product_id, PROD);
 });
 
-test('the order desk can complete a linked request but cannot add items to a customer’s list', async () => {
+test('the order desk adds a requested item itself, at the master list price, and then completes the request', async () => {
     reset(); withRequest();
     admin = { id: 'd1', role: 'order_desk', name: 'Eric', company_ids: [CO], loc_ids: [LOC] };
     const list = await request(app()).get('/api/admin/item-requests');
-    assert.equal(list.body.can_add_products, false);
-    assert.equal((await request(app()).get(`${URL7}/master?q=CHC157`)).status, 403);
-    assert.equal((await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB, price: 79.99 })).status, 403);
-    assert.equal(fake.db.products.length, 1);
+    assert.equal(list.body.can_add_products, true);
+    assert.equal(list.body.can_set_price, false);
     assert.equal((await request(app()).put(URL7).send({ status: 'complete' })).status, 400, 'still nothing on their list');
-    assert.equal((await request(app()).put(URL7).send({ status: 'complete', product_id: PROD })).status, 200);
+    const s = await request(app()).get(`${URL7}/master?q=CHC157`);
+    assert.equal(s.status, 200);
+    const a = await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB, price: 1.00 });
+    assert.equal(a.status, 201, JSON.stringify(a.body));
+    const p = fake.db.products.find(x => x.sku === 'CHC157-19');
+    assert.equal(p.price, 79.99, 'a desk account always adds at the list price, whatever it sends');
+    assert.match(a.body.message, /\$79\.99/);
+    const audit = fake.db.audit_log.find(x => x.action === 'item_request_product_added');
+    assert.equal(audit.details.by_role, 'order_desk');
+    const c = await request(app()).put(URL7).send({ status: 'complete' });
+    assert.equal(c.status, 200);
+    assert.equal(mail.closed.length, 1);
+});
+
+test('a branch manager on the desk may set the customer’s own price when adding', async () => {
+    reset(); withRequest();
+    admin = { id: 'd2', role: 'order_desk', name: 'Carlos', is_branch_manager: true, company_ids: [CO], loc_ids: [LOC] };
+    assert.equal((await request(app()).get('/api/admin/item-requests')).body.can_set_price, true);
+    const a = await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB, price: 72.5 });
+    assert.equal(a.status, 201);
+    assert.equal(fake.db.products.find(x => x.sku === 'CHC157-19').price, 72.5);
+});
+
+test('with no list price on the master, a desk account is told to ask a manager and nothing is added', async () => {
+    reset(); withRequest();
+    fake.db.item_library.find(i => i.id === LIB).list_price = null;
+    admin = { id: 'd1', role: 'order_desk', name: 'Eric', company_ids: [CO], loc_ids: [LOC] };
+    const a = await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB, price: 50 });
+    assert.equal(a.status, 400);
+    assert.equal(a.body.code, 'needs_manager_price');
+    assert.equal(fake.db.products.length, 1);
+});
+
+test('a desk account cannot add items for a customer its branch does not serve', async () => {
+    reset(); withRequest({ company_id: CO2, location_id: LOC2 });
+    admin = { id: 'd1', role: 'order_desk', name: 'Eric', company_ids: [CO], loc_ids: [LOC] };
+    assert.equal((await request(app()).get(`${URL7}/master?q=CHC157`)).status, 404);
+    assert.equal((await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB })).status, 404);
+    assert.equal(fake.db.products.length, 1);
 });
 
 test('a master item can only be added for a customer this account can see', async () => {

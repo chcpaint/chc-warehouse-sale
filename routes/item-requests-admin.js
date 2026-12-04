@@ -10,8 +10,9 @@
  *                             Complete needs the request linked to an item that is on
  *                             the customer's list and switched on; only then is the
  *                             customer emailed "ready to order".
- *   GET  /:id/master          search CHC's master list for the item (full admins)
- *   POST /:id/add-from-master add it to the customer's list and link it, one step (full admins)
+ *   GET  /:id/master          search CHC's master list for the item (any staff, own customers)
+ *   POST /:id/add-from-master add it to the customer's list and link it, one step (any staff;
+ *                             only managers and head office set a price other than the list price)
  *   GET  /count               how many are waiting (sidebar badge)
  *   GET  /customers           customers + shops for the request form's pickers
  *   GET  /products            search a customer's list to link the item (?company_id=, ?q=)
@@ -72,9 +73,31 @@ async function visibleCompanyIds(req) {
     return req.admin.company_id ? [req.admin.company_id] : [];
 }
 
-/** Putting an item on a customer's list (and setting its price) is a full admin's job, not the order desk's. */
+/**
+ * Any CHC staff account may put a requested item on the customer's list from
+ * the master list -- for customers it can already see (loadRequest scopes
+ * every request) -- so the order desk can finish a request without waiting for
+ * head office. Per Adam, Dec 2026.
+ */
 function canAddProducts(req) {
-    return !!req.admin && ['super_admin', 'admin'].includes(req.admin.role);
+    return !!req.admin && ['super_admin', 'admin', 'order_desk', 'order_manager', 'sales_director'].includes(req.admin.role);
+}
+
+/**
+ * Who may set a price other than the master list price when adding: full
+ * admins, head office, and branch managers. Other order-desk staff add at the
+ * list price; a manager can change it afterwards on Customer Pricing.
+ */
+function canSetPrice(req) {
+    const a = req.admin;
+    if (!a) return false;
+    if (['super_admin', 'admin', 'order_manager', 'sales_director'].includes(a.role)) return true;
+    return a.role === 'order_desk' && a.is_branch_manager === true;
+}
+
+function requireCanAdd(req, res, next) {
+    if (!canAddProducts(req)) return res.status(403).json({ error: 'This account cannot add items to a customer’s list.' });
+    next();
 }
 
 const skuKey = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -183,7 +206,7 @@ router.get('/', async (req, res) => {
         const status = String(req.query.status || 'open');
         const coList = await scopedCompanies(req);
         const coIds = coList.map(c => c.id);
-        if (!coIds.length) return res.json({ requests: [], counts: { open: 0 }, companies: [], can_add_products: canAddProducts(req) });
+        if (!coIds.length) return res.json({ requests: [], counts: { open: 0 }, companies: [], can_add_products: canAddProducts(req), can_set_price: canSetPrice(req) });
 
         let q = supabaseAdmin.from('item_requests').select(IR.COLUMNS).in('company_id', coIds)
             .order('created_at', { ascending: false }).limit(300);
@@ -221,7 +244,7 @@ router.get('/', async (req, res) => {
             .in('company_id', coIds).order('name');
         const shops = {};
         (allLocs || []).filter(l => l.is_active !== false).forEach(l => { (shops[l.company_id] = shops[l.company_id] || []).push({ id: l.id, name: l.name }); });
-        res.json({ requests: out, counts: { open: openCount || 0 }, can_add_products: canAddProducts(req),
+        res.json({ requests: out, counts: { open: openCount || 0 }, can_add_products: canAddProducts(req), can_set_price: canSetPrice(req),
             companies: coList.map(c => ({ id: c.id, name: c.name, locations: shops[c.id] || [] })) });
     } catch (err) {
         console.error('Item requests admin list error:', err);
@@ -372,7 +395,7 @@ router.put('/:id', async (req, res) => {
  * request's customer. Says which items are already on their list, and gives the
  * customer's own categories so the new item can sit with its neighbours.
  */
-router.get('/:id/master', requireFullAdmin, async (req, res) => {
+router.get('/:id/master', requireCanAdd, async (req, res) => {
     try {
         const row = await loadRequest(req);
         if (!row) return res.status(404).json({ error: 'Request not found.' });
@@ -407,7 +430,7 @@ router.get('/:id/master', requireFullAdmin, async (req, res) => {
  * If the customer already has that part number, that item is linked instead
  * (and switched back on if it was off), so a part number is never duplicated.
  */
-router.post('/:id/add-from-master', requireFullAdmin, async (req, res) => {
+router.post('/:id/add-from-master', requireCanAdd, async (req, res) => {
     try {
         const row = await loadRequest(req);
         if (!row) return res.status(404).json({ error: 'Request not found.' });
@@ -438,9 +461,17 @@ router.post('/:id/add-from-master', requireFullAdmin, async (req, res) => {
             }
             product = { id: already.id, sku: already.sku, name: already.name };
         } else {
-            const onRequest = b.price_on_request === true;
-            const price = Number(b.price);
-            if (!onRequest && (b.price === undefined || b.price === null || b.price === '' || !Number.isFinite(price) || price < 0 || price > 1000000)) {
+            const setsPrice = canSetPrice(req);
+            const listPrice = item.list_price === null || item.list_price === undefined || item.list_price === '' ? null : Number(item.list_price);
+            // Staff who are not managers add at the master list price, whatever
+            // was sent; with no list price, a manager has to price it.
+            if (!setsPrice && (listPrice === null || !Number.isFinite(listPrice) || listPrice < 0)) {
+                return res.status(400).json({ code: 'needs_manager_price',
+                    error: 'This item has no price on the master list. Ask a branch manager or head office to add it with their price.' });
+            }
+            const onRequest = setsPrice && b.price_on_request === true;
+            const price = setsPrice ? Number(b.price) : listPrice;
+            if (!onRequest && (setsPrice && (b.price === undefined || b.price === null || b.price === '') || !Number.isFinite(price) || price < 0 || price > 1000000)) {
                 return res.status(400).json({ error: 'Enter their price for this item.', suggested_price: item.list_price });
             }
             const category = IR.clean(b.category, 100) || null;
@@ -475,7 +506,7 @@ router.post('/:id/add-from-master', requireFullAdmin, async (req, res) => {
         const { error: linkErr } = await supabaseAdmin.from('item_requests')
             .update({ product_id: product.id, updated_at: new Date().toISOString() }).eq('id', row.id);
         if (linkErr) throw linkErr;
-        await logAction(req, 'item_request_product_added', row.id, { sku: product.sku, product_id: product.id, existing: !!already, library_id: item.id });
+        await logAction(req, 'item_request_product_added', row.id, { sku: product.sku, product_id: product.id, existing: !!already, library_id: item.id, by_role: req.admin.role });
         res.status(already ? 200 : 201).json({ message, product, existing: !!already });
     } catch (err) {
         console.error('Item request add-from-master error:', err);

@@ -335,6 +335,11 @@ const ORDER_DESK_ALLOW = [
     ['GET', /^\/item-requests(\/(settings|products|count|customers))?$/],
     ['POST', /^\/item-requests$/],
     ['PUT', /^\/item-requests\/[^/]+$/],
+    // Adding a requested item to the customer's list from the master list, so
+    // the desk can complete the request itself (routes/item-requests-admin.js
+    // scopes it to their own customers and fixes the price for non-managers).
+    ['GET', /^\/item-requests\/[^/]+\/master$/],
+    ['POST', /^\/item-requests\/[^/]+\/add-from-master$/],
     ['GET', /^\/whoami$/],
     ['PUT', /^\/me\/password$/]
 ];
