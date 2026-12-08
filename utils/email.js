@@ -270,11 +270,12 @@ async function sendOrderStatusUpdate(options) {
  */
 async function sendOrderNoteAdded(options) {
     if (!ensureInit()) return { sent: false, reason: 'not_configured' };
-    const { to, order, companyName, author, text, replyTo } = options;
+    const { to, order, companyName, author, authorEmail, shopName, text, replyTo } = options;
     const recipients = (Array.isArray(to) ? to : [to]).map(x => String(x || '').trim()).filter(Boolean);
     if (!recipients.length) return { sent: false, reason: 'no_recipient' };
     const fromAddress = process.env.SMTP_FROM || process.env.EMAIL_FROM || 'promo@chcpaint.com';
     const orderNo = order.order_number || order.id;
+    const who = [author, authorEmail ? `<${authorEmail}>` : '', shopName ? `at ${shopName}` : ''].filter(Boolean).join(' ');
     const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <div style="background: #1e40af; color: white; padding: 20px; border-radius: 8px 8px 0 0;">
@@ -282,17 +283,17 @@ async function sendOrderNoteAdded(options) {
             <p style="margin: 5px 0 0; opacity: 0.9;">Order #${escHtml(orderNo)}</p>
         </div>
         <div style="padding: 20px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
-            <p style="color:#374151;">${escHtml(companyName)} order <strong>#${escHtml(orderNo)}</strong> has a new note${author ? ` from ${escHtml(author)}` : ''}:</p>
+            <p style="color:#374151;">${escHtml(companyName)} order <strong>#${escHtml(orderNo)}</strong> has a new note${who ? ` from <strong>${escHtml(who)}</strong>` : ''}:</p>
             <div style="margin-top:10px;padding:12px;background:#f9fafb;border-radius:6px;white-space:pre-wrap;">${escHtml(text)}</div>
             <p style="margin-top: 20px; color: #9ca3af; font-size: 12px;">Automated notification from CHC Paint & Auto Body Supplies ordering platform.</p>
         </div>
     </div>`;
-    const textBody = `New note on ${companyName} order #${orderNo}${author ? ` from ${author}` : ''}:\n\n${text}`;
+    const textBody = `New note on ${companyName} order #${orderNo}${who ? ` from ${who}` : ''}:\n\n${text}`;
     try {
         await sgMail.send({
             to: recipients,
             from: fromAddress,
-            subject: `New note — ${companyName} order ${orderNo}`,
+            subject: `New note — ${companyName} order ${orderNo}${author && author !== companyName ? ` (${author})` : ''}`,
             replyTo: replyTo || undefined,
             text: textBody,
             html
@@ -315,7 +316,7 @@ async function sendOrderNoteAdded(options) {
  */
 async function sendContactNote(options) {
     if (!ensureInit()) return { sent: false, reason: 'not_configured' };
-    const { to, companyName, author, text, replyTo, fromStaff } = options;
+    const { to, companyName, author, authorEmail, shopName, text, replyTo, fromStaff } = options;
     const recipients = (Array.isArray(to) ? to : [to]).map(x => String(x || '').trim()).filter(Boolean);
     if (!recipients.length) return { sent: false, reason: 'no_recipient' };
     const fromAddress = process.env.SMTP_FROM || process.env.EMAIL_FROM || 'promo@chcpaint.com';
@@ -324,20 +325,24 @@ async function sendContactNote(options) {
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <div style="background: #1e40af; color: white; padding: 20px; border-radius: 8px 8px 0 0;">
             <h2 style="margin: 0;">${escHtml(heading)}</h2>
-            <p style="margin: 5px 0 0; opacity: 0.9;">${escHtml(companyName)}</p>
+            <p style="margin: 5px 0 0; opacity: 0.9;">${escHtml(companyName)}${shopName ? ` \u00b7 ${escHtml(shopName)}` : ''}</p>
         </div>
         <div style="padding: 20px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
-            <p style="color:#374151;">${escHtml(companyName)}${author ? ` (${escHtml(author)})` : ''} sent:</p>
+            ${!fromStaff ? `<table style="font-size:14px;color:#374151;margin-bottom:8px;">
+                <tr><td style="padding:2px 10px 2px 0;color:#6b7280;">From</td><td><strong>${escHtml(author && author !== companyName ? author : 'Name not given')}</strong>${authorEmail ? ` &lt;${escHtml(authorEmail)}&gt;` : ''}</td></tr>
+                ${shopName ? `<tr><td style="padding:2px 10px 2px 0;color:#6b7280;">Shop</td><td>${escHtml(shopName)}</td></tr>` : ''}
+            </table>
+            <p style="color:#374151;">sent:</p>` : `<p style="color:#374151;">${escHtml(companyName)}${author ? ` (${escHtml(author)})` : ''} sent:</p>`}
             <div style="margin-top:10px;padding:12px;background:#f9fafb;border-radius:6px;white-space:pre-wrap;">${escHtml(text)}</div>
             <p style="margin-top: 20px; color: #9ca3af; font-size: 12px;">Automated notification from CHC Paint & Auto Body Supplies ordering platform.</p>
         </div>
     </div>`;
-    const textBody = `${heading} — ${companyName}${author ? ` (${author})` : ''}:\n\n${text}`;
+    const textBody = `${heading} — ${companyName}${shopName ? `, ${shopName}` : ''}${author ? ` (${author}${authorEmail ? ` <${authorEmail}>` : ''})` : ''}:\n\n${text}`;
     try {
         await sgMail.send({
             to: recipients,
             from: fromAddress,
-            subject: `${heading} — ${companyName}`,
+            subject: `${heading} — ${fromStaff ? companyName : [shopName || companyName, author && author !== companyName ? author : ''].filter(Boolean).join(' — ')}`,
             replyTo: replyTo || undefined,
             text: textBody,
             html

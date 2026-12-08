@@ -524,3 +524,65 @@ test('an order-desk account outside the order\'s branch still cannot touch its s
         .send({ status: 'out_on_delivery', is_partial_shipment: true, backorder_items: [{ product_id: PRODUCT, quantity: 1 }] });
     assert.equal(res.status, 403);
 });
+
+// ==================================================================
+// Who sent it: on the shared access code there is no person, so the store
+// asks for a name and email once per device and sends them with each message
+// (the Concordia Ottawa West "Assured" message, Dec 2026).
+// ==================================================================
+test('shared code: the message carries the sender’s name, email and shop; CHC’s reply goes to them', async () => {
+    reset();
+    const res = await request(storeApp()).post('/api/store/assured/contact-notes')
+        .send({ text: 'Only yellow autowriter shows.', location_id: LOC, sender_name: '  Jamie   Ross ', sender_email: 'Jamie@Shop.example' });
+    assert.equal(res.status, 201);
+    const n = fake.db.company_notes[0];
+    assert.equal(n.author_name, 'Jamie Ross');
+    assert.equal(n.author_email, 'jamie@shop.example');
+    const m = sentEmails.contact[0];
+    assert.equal(m.author, 'Jamie Ross');
+    assert.equal(m.authorEmail, 'jamie@shop.example');
+    assert.equal(m.shopName, 'Main');
+    assert.equal(m.replyTo, 'jamie@shop.example', 'replying to the email reaches the person who asked');
+});
+
+test('shared code with no name still saves (older pages), credited to the company; a bad email is refused', async () => {
+    reset();
+    const ok = await request(storeApp()).post('/api/store/assured/contact-notes').send({ text: 'hello', location_id: LOC });
+    assert.equal(ok.status, 201);
+    assert.equal(fake.db.company_notes[0].author_name, 'Assured Collision');
+    assert.equal(sentEmails.contact[0].shopName, 'Main');
+    const bad = await request(storeApp()).post('/api/store/assured/contact-notes').send({ text: 'hi', sender_name: 'X', sender_email: 'not-an-email' });
+    assert.equal(bad.status, 400);
+});
+
+test('a personal login is always the sender, whatever the request says', async () => {
+    reset();
+    authCompanyUser = { name: 'Pat Painter', email: 'pat@example.invalid' };
+    await request(storeApp()).post('/api/store/assured/contact-notes').send({ text: 'hi', location_id: LOC, sender_name: 'Someone Else', sender_email: 'else@x.example' });
+    assert.equal(fake.db.company_notes[0].author_name, 'Pat Painter');
+    assert.equal(fake.db.company_notes[0].author_email, 'pat@example.invalid');
+});
+
+test('order notes say who wrote them too, with the shop, and the email to CHC names them', async () => {
+    reset();
+    const res = await request(storeApp()).post(`/api/store/assured/orders/${ORDER}/notes`)
+        .send({ text: 'Please hold the clear until Friday.', sender_name: 'Jamie Ross', sender_email: 'jamie@shop.example' });
+    assert.equal(res.status, 201);
+    const last = res.body.order.notes_log[res.body.order.notes_log.length - 1];
+    assert.equal(last.author, 'Jamie Ross');
+    assert.equal(last.author_email, 'jamie@shop.example');
+    assert.equal(last.shop, 'Main');
+    assert.equal(sentEmails.notes[0].author, 'Jamie Ross');
+    assert.equal(sentEmails.notes[0].replyTo, 'jamie@shop.example');
+});
+
+test('the console inbox and thread show the sender’s email and shop', async () => {
+    reset();
+    await request(storeApp()).post('/api/store/assured/contact-notes').send({ text: 'hello', location_id: LOC, sender_name: 'Jamie Ross', sender_email: 'jamie@shop.example' });
+    const inbox = await request(adminApp()).get('/api/admin/notes/inbox');
+    assert.equal(inbox.body.notes[0].location_name, 'Main');
+    assert.equal(inbox.body.notes[0].author_email, 'jamie@shop.example');
+    const thread = await request(adminApp()).get(`/api/admin/companies/${CO}/notes`);
+    assert.equal(thread.body.notes[0].location_name, 'Main');
+    assert.equal(thread.body.notes[0].author_name, 'Jamie Ross');
+});

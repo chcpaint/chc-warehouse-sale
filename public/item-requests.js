@@ -110,8 +110,14 @@
         var base = '/api/store/' + encodeURIComponent(s.slug) + '/item-requests';
         var auth = function () { return { 'Authorization': 'Bearer ' + s.token }; };
         var me = s.companyUser || {};
-        var guessName = me.name || (document.getElementById('checkout-name') || {}).value || '';
-        var guessEmail = me.email || (document.getElementById('checkout-email') || {}).value || '';
+        // On the shared code, the name this device remembers (the same one the
+        // store's messages use: chc_sender:<slug>), so a request says who asked.
+        var senderKey = 'chc_sender:' + s.slug;
+        var saved = null;
+        try { saved = JSON.parse(localStorage.getItem(senderKey) || 'null'); } catch (_) { saved = null; }
+        saved = saved || {};
+        var guessName = me.name || saved.name || (document.getElementById('checkout-name') || {}).value || '';
+        var guessEmail = me.email || saved.email || (document.getElementById('checkout-email') || {}).value || '';
 
         root.innerHTML =
             '<div class="grid lg:grid-cols-5 gap-6">' +
@@ -127,7 +133,7 @@
             '<label for="ir-photos" class="inline-flex items-center gap-2 bg-gray-100 hover:bg-gray-200 rounded-lg px-3 py-2 text-sm cursor-pointer"><i class="fas fa-camera"></i> Add photos</label>' +
             '<input id="ir-photos" type="file" accept="image/*" multiple class="sr-only">' +
             '<div data-thumbs="ir-photos" class="flex gap-3 mt-2"></div></div>' +
-            '<div class="grid grid-cols-2 gap-3">' + field('ir-name', 'Your name', 'text', '', false, guessName) + field('ir-email', 'Your email', 'email', 'for the "ready" email', false, guessEmail) + '</div>' +
+            '<div class="grid grid-cols-2 gap-3">' + field('ir-name', 'Your name', 'text', '', !s.companyUser, guessName) + field('ir-email', 'Your email', 'email', 'for the "ready" email', false, guessEmail) + '</div>' +
             '<p data-msg class="hidden text-sm"></p>' +
             '<button type="submit" class="w-full bg-blue-700 hover:bg-blue-800 text-white font-semibold py-3 rounded-lg"><i class="fas fa-paper-plane mr-2"></i>Send request</button>' +
             '</form>' +
@@ -143,6 +149,12 @@
             e.preventDefault();
             var item = root.querySelector('#ir-item').value.trim();
             if (!item) { say('Say what item you need.', true); root.querySelector('#ir-item').focus(); return; }
+            var nameNow = root.querySelector('#ir-name').value.replace(/\s+/g, ' ').trim();
+            var emailNow = root.querySelector('#ir-email').value.trim();
+            if (!s.companyUser && !nameNow) { say('Add your name so CHC knows who asked.', true); root.querySelector('#ir-name').focus(); return; }
+            if (!s.companyUser && nameNow) {
+                try { localStorage.setItem(senderKey, JSON.stringify({ name: nameNow.slice(0, 80), email: emailNow.toLowerCase() })); } catch (_) { /* fine */ }
+            }
             var fd = new FormData();
             fd.append('item_name', item);
             [['part_number', 'ir-part'], ['brand', 'ir-brand'], ['quantity', 'ir-qty'], ['notes', 'ir-notes'],

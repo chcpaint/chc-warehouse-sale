@@ -41,7 +41,7 @@ router.get('/', async (req, res) => {
 
         const { data: notes, error } = await supabaseAdmin
             .from('company_notes')
-            .select('id, author_type, author_name, author_email, text, read_at, created_at')
+            .select('id, location_id, author_type, author_name, author_email, text, read_at, created_at')
             .eq('company_id', companyId)
             .order('created_at', { ascending: false })
             .limit(200);
@@ -59,7 +59,15 @@ router.get('/', async (req, res) => {
             notes.forEach(n => { if (unreadIds.includes(n.id)) n.read_at = now; });
         }
 
-        res.json({ company: { id: company.id, name: company.name }, notes: notes || [] });
+        // Which shop each message came from, so staff know who to answer.
+        const locIds = [...new Set((notes || []).map(n => n.location_id).filter(Boolean))];
+        const shopName = {};
+        if (locIds.length) {
+            const { data: shops } = await supabaseAdmin.from('company_locations').select('id, name').in('id', locIds);
+            for (const l of shops || []) shopName[l.id] = l.name;
+        }
+        res.json({ company: { id: company.id, name: company.name },
+            notes: (notes || []).map(n => ({ ...n, location_name: (n.location_id && shopName[n.location_id]) || null })) });
     } catch (err) {
         console.error('Contact notes read error:', err);
         res.status(500).json({ error: 'Failed to load messages.' });
@@ -96,7 +104,7 @@ router.post('/', async (req, res) => {
                 read_at: new Date().toISOString(),
                 read_by: req.admin.id
             })
-            .select('id, author_type, author_name, author_email, text, read_at, created_at')
+            .select('id, location_id, author_type, author_name, author_email, text, read_at, created_at')
             .single();
         if (error) throw error;
 

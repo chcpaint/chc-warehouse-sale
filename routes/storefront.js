@@ -1398,8 +1398,11 @@ router.post('/:slug/orders/:orderId/notes', requireCompanyAuth, async (req, res)
             .eq('id', req.params.orderId).eq('company_id', req.company.id).single();
         if (oErr || !order) return res.status(404).json({ error: 'Order not found.' });
 
-        const author = (req.companyUser && (req.companyUser.name || req.companyUser.email)) || req.company.name;
-        const entry = { from: 'customer', author, text, created_at: new Date().toISOString() };
+        const sender = senderOf(req);
+        if (sender.error) return res.status(400).json({ error: sender.error });
+        const author = sender.name || req.company.name;
+        const shopName = await shopNameOf(req.company.id, order.location_id);
+        const entry = { from: 'customer', author, ...(sender.email ? { author_email: sender.email } : {}), ...(shopName ? { shop: shopName } : {}), text, created_at: new Date().toISOString() };
         const notesLog = [...(order.notes_log || []), entry];
 
         const { data: updated, error: updErr } = await supabaseAdmin
@@ -1414,10 +1417,10 @@ router.post('/:slug/orders/:orderId/notes', requireCompanyAuth, async (req, res)
             const { staffTo, replyTo } = await resolveOrderRecipients(order, { step: 'customer_message' });
             if (staffTo.length) {
                 sendOrderNoteAdded({
-                    to: staffTo, replyTo,
+                    to: staffTo, replyTo: sender.email || replyTo,
                     order: { id: order.id, order_number: order.order_number },
                     companyName: req.company.name,
-                    author, text
+                    author, authorEmail: sender.email, shopName, text
                 }).catch(e => console.error('Customer note email failed (non-blocking):', e.message));
             }
         } catch (e) { console.error('Customer note recipients error (non-blocking):', e.message); }
@@ -1460,7 +1463,27 @@ router.get('/:slug/contact-notes', requireCompanyAuth, async (req, res) => {
 });
 
 /**
- * POST /api/store/:slug/contact-notes   Body: { text, location_id? }
+ * Who is sending a message, order note or item request. A personal login is
+ * that person. On the shared access code there is no person, so the store asks
+ * once per device for a name (and an email for replies) and sends them here as
+ * sender_name / sender_email. Returns { name, email } or { error }.
+ */
+function senderOf(req) {
+    if (req.companyUser) return { name: req.companyUser.name || req.companyUser.email || null, email: req.companyUser.email || null };
+    const name = stripHtml(String((req.body && req.body.sender_name) || '')).replace(/\s+/g, ' ').trim().slice(0, 80) || null;
+    const raw = String((req.body && req.body.sender_email) || '').trim().toLowerCase().slice(0, 160);
+    if (raw && !/^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]{2,}$/.test(raw)) return { error: 'That email address does not look right.' };
+    return { name, email: raw || null };
+}
+
+async function shopNameOf(companyId, locationId) {
+    if (!locationId || !isValidUUID(locationId)) return null;
+    const { data } = await supabaseAdmin.from('company_locations').select('name').eq('id', locationId).eq('company_id', companyId).maybeSingle();
+    return data ? data.name : null;
+}
+
+/**
+ * POST /api/store/:slug/contact-notes   Body: { text, location_id?, sender_name?, sender_email? }
  *
  * location_id is whatever the customer is already signed in under (the
  * store binds one at login) -- sent explicitly rather than looked up
@@ -1485,8 +1508,11 @@ router.post('/:slug/contact-notes', requireCompanyAuth, async (req, res) => {
             if (!loc) return res.status(400).json({ error: 'That location is not on this account.' });
         }
 
-        const author = (req.companyUser && (req.companyUser.name || req.companyUser.email)) || req.company.name;
-        const authorEmail = (req.companyUser && req.companyUser.email) || null;
+        const sender = senderOf(req);
+        if (sender.error) return res.status(400).json({ error: sender.error });
+        const author = sender.name || req.company.name;
+        const authorEmail = sender.email;
+        const shopName = await shopNameOf(req.company.id, locationId);
 
         const { data: note, error } = await supabaseAdmin
             .from('company_notes')
@@ -1519,9 +1545,9 @@ router.post('/:slug/contact-notes', requireCompanyAuth, async (req, res) => {
         const recipients = validEmails([...inbox, ...staffTo]);
         if (recipients.length) {
             sendContactNote({
-                to: recipients, replyTo,
+                to: recipients, replyTo: authorEmail || replyTo,
                 companyName: req.company.name,
-                author, text
+                author, authorEmail, shopName, text
             }).catch(e => console.error('Contact note email failed (non-blocking):', e.message));
         }
 

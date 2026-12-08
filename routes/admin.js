@@ -111,7 +111,7 @@ router.get('/notes/inbox', async (req, res) => {
     try {
         let query = supabaseAdmin
             .from('company_notes')
-            .select('id, company_id, location_id, author_type, author_name, text, read_at, created_at, companies(name)')
+            .select('id, company_id, location_id, author_type, author_name, author_email, text, read_at, created_at, companies(name)')
             .order('created_at', { ascending: false })
             .limit(100);
 
@@ -131,9 +131,17 @@ router.get('/notes/inbox', async (req, res) => {
         const { data: notes, error } = await query;
         if (error) throw error;
 
+        // Which shop each message came from (the shop picked at sign-in).
+        const locIdsOfNotes = [...new Set((notes || []).map(n => n.location_id).filter(Boolean))];
+        const shopName = {};
+        if (locIdsOfNotes.length) {
+            const { data: shops } = await supabaseAdmin.from('company_locations').select('id, name').in('id', locIdsOfNotes);
+            for (const l of shops || []) shopName[l.id] = l.name;
+        }
         const shaped = (notes || []).map(n => ({
             id: n.id, company_id: n.company_id, company_name: n.companies?.name || '',
-            author_type: n.author_type, author_name: n.author_name, text: n.text,
+            author_type: n.author_type, author_name: n.author_name, author_email: n.author_email || null,
+            location_name: (n.location_id && shopName[n.location_id]) || null, text: n.text,
             read_at: n.read_at, created_at: n.created_at
         }));
         res.json({ notes: shaped, unread_count: shaped.filter(n => n.author_type === 'customer' && !n.read_at).length });

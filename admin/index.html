@@ -10094,9 +10094,10 @@
                 <button type="button" onclick="openCompanyNotesThread('${n.company_id}', '${esc(n.company_name).replace(/'/g, "\\'")}')"
                     class="w-full text-left border rounded-lg px-3 py-2 hover:bg-gray-50 ${!n.read_at && n.author_type === 'customer' ? 'bg-blue-50 border-blue-200' : ''}">
                     <div class="flex justify-between text-xs text-gray-500">
-                        <span class="font-semibold text-gray-700">${esc(n.company_name)}</span>
+                        <span class="font-semibold text-gray-700">${esc(n.company_name)}${n.location_name && n.location_name !== n.company_name ? ` <span class="font-normal text-gray-500">· ${esc(n.location_name)}</span>` : ''}</span>
                         <span>${new Date(n.created_at).toLocaleString()}</span>
                     </div>
+                    ${n.author_type !== 'staff' && n.author_name && n.author_name !== n.company_name ? `<div class="text-xs text-gray-600">From ${esc(n.author_name)}${n.author_email ? ' · ' + esc(n.author_email) : ''}</div>` : ''}
                     <div class="text-sm text-gray-800 mt-0.5 truncate">${n.author_type === 'staff' ? '<i class="fas fa-user-tie mr-1 text-gray-400"></i>' : ''}${esc(n.text)}</div>
                 </button>`).join('') : '<p class="text-sm text-gray-400 text-center py-6">No messages yet.</p>';
             updateNotesInboxBadge(data.unread_count || 0);
@@ -10113,6 +10114,14 @@
         showModal('company-notes-modal');
     }
 
+    // Who sent a customer message: their email (reply to it) and the shop picked at sign-in.
+    function noteWhoExtra(n) {
+        const bits = [];
+        if (n.author_email) bits.push(`<a href="mailto:${esc(n.author_email)}" class="text-blue-700 hover:underline">${esc(n.author_email)}</a>`);
+        if (n.location_name) bits.push(`<i class="fas fa-map-marker-alt text-blue-400 mr-0.5"></i>${esc(n.location_name)}`);
+        return bits.length ? ' <span class="font-normal">· ' + bits.join(' · ') + '</span>' : '';
+    }
+
     async function loadCompanyNotesThread() {
         if (!companyNotesCtx) return;
         try {
@@ -10124,7 +10133,7 @@
                 ? notes.slice().reverse().map(n => `
                     <div class="p-2 rounded-lg ${n.author_type === 'staff' ? 'bg-blue-50' : 'bg-gray-50'}">
                         <div class="text-xs text-gray-500 flex justify-between">
-                            <span class="font-semibold">${n.author_type === 'staff' ? 'CHC' : esc(n.author_name || 'Customer')}</span>
+                            <span><span class="font-semibold">${n.author_type === 'staff' ? 'CHC' : esc(n.author_name || 'Customer')}</span>${n.author_type !== 'staff' ? noteWhoExtra(n) : ''}</span>
                             <span>${new Date(n.created_at).toLocaleString()}</span>
                         </div>
                         <div class="text-sm text-gray-800 mt-0.5 whitespace-pre-wrap">${esc(n.text)}</div>
@@ -10368,7 +10377,7 @@
             ? log.map(n => `
                 <div class="p-2 rounded-lg ${n.from === 'staff' ? 'bg-blue-50' : 'bg-gray-50'} mb-2">
                     <div class="text-xs text-gray-500 flex justify-between">
-                        <span class="font-semibold">${n.from === 'staff' ? '<i class="fas fa-user-tie mr-1"></i>' : '<i class="fas fa-store mr-1"></i>'}${esc(n.author || (n.from === 'staff' ? 'CHC' : 'Customer'))}</span>
+                        <span><span class="font-semibold">${n.from === 'staff' ? '<i class="fas fa-user-tie mr-1"></i>' : '<i class="fas fa-store mr-1"></i>'}${esc(n.author || (n.from === 'staff' ? 'CHC' : 'Customer'))}</span>${n.from !== 'staff' ? noteWhoExtra({ author_email: n.author_email, location_name: n.shop }) : ''}</span>
                         <span>${new Date(n.created_at).toLocaleString()}</span>
                     </div>
                     <div class="text-sm text-gray-800 mt-0.5 whitespace-pre-wrap">${esc(n.text)}</div>
