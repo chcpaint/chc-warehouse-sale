@@ -1171,7 +1171,7 @@ router.post('/replenishment/:id/approve', async (req, res) => {
                 company_id: companyId,
                 location_id: location.id,
                 contact_email: contactEmail
-            });
+            }, { step: 'order_placed' });
             if (to.length) {
                 sendOrderNotification({
                     to,

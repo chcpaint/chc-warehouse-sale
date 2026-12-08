@@ -1,4 +1,5 @@
 const { supabaseAdmin } = require('./supabase');
+const { staffRule } = require('./staff-email-prefs');
 
 function validEmails(list) {
     return [...new Set(list.map(e => String(e || '').trim().toLowerCase())
@@ -60,10 +61,16 @@ async function branchStaff(branchId) {
  * knows exactly who is on which side. `to` is unchanged and still the union
  * of both, for every existing caller that doesn't need the split.
  *
+ * `step` (utils/staff-email-prefs.js) says which email this is. When the
+ * distributor has that step switched off for its staff, every staff address is
+ * taken off it -- the branch (staffTo) and any staff on the customer's own
+ * lists -- while the customer's own people still get it.
+ *
  * @param {{company_id:string, location_id?:string, contact_email?:string}} order
+ * @param {{step?:string}} [opts]
  * @returns {Promise<{to:string[], replyTo?:string, staffTo:string[], customerTo:string[]}>}
  */
-async function resolveOrderRecipients(order) {
+async function resolveOrderRecipients(order, opts = {}) {
     const { data: company } = await supabaseAdmin
         .from('companies').select('email_config, contact_email').eq('id', order.company_id).single();
     const cfg = company?.email_config || {};
@@ -98,10 +105,18 @@ async function resolveOrderRecipients(order) {
         ...managers,
         ...locationEmails
     ]);
-    const staffTo = validEmails(branchEmails);
-    const to = validEmails([...customerTo, ...staffTo]);
+    let staffTo = validEmails(branchEmails);
+    let customerList = customerTo;
+    if (opts && opts.step) {
+        const rule = await staffRule(order.company_id, opts.step);
+        if (!rule.on) {
+            staffTo = [];
+            customerList = customerTo.filter(e => !rule.isStaff(e));
+        }
+    }
+    const to = validEmails([...customerList, ...staffTo]);
     const replyTo = validEmails([...(orderer ? [orderer] : []), ...(companyContact ? [companyContact] : [])])[0];
-    return { to, replyTo, staffTo, customerTo };
+    return { to, replyTo, staffTo, customerTo: customerList };
 }
 
 module.exports = { resolveOrderRecipients, validEmails, branchStaffEmails, branchStaff };

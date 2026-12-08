@@ -1490,6 +1490,26 @@
                             <i class="fas fa-user-plus mr-1"></i> Invite staff
                         </button>
                     </div>
+                    <!-- Which order steps email staff (routes/staff-email-settings-admin.js) -->
+                    <details id="se-card" class="bg-white rounded-xl shadow-sm border mb-4">
+                        <summary class="px-4 py-3 cursor-pointer flex items-center gap-2 text-sm font-semibold text-gray-800">
+                            <i class="fas fa-envelope text-blue-700"></i> Email notifications to staff
+                            <span id="se-summary" class="ml-auto text-xs font-normal text-gray-500"></span>
+                        </summary>
+                        <div class="px-4 pb-4">
+                            <p class="text-xs text-gray-500 mb-3">Choose which steps of an order email your staff: the branch that serves the shop, and anyone from your company who is on a customer's own email list. Customers keep getting every email as before. Changes apply to the next email.</p>
+                            <div id="se-list" class="divide-y"></div>
+                            <div class="mt-3 flex flex-wrap items-end gap-2">
+                                <div class="flex-1 min-w-[14rem]">
+                                    <label for="se-domains" class="block text-xs font-medium text-gray-600 mb-1">Your company's email domains (staff addresses)</label>
+                                    <input id="se-domains" type="text" class="w-full px-3 py-2 border rounded-lg text-sm" placeholder="chcpaint.com">
+                                </div>
+                                <button type="button" id="se-save-domains" onclick="saveStaffEmailSettings({ domainsOnly: true })" class="px-3 py-2 rounded-lg text-sm bg-gray-100 hover:bg-gray-200">Save domains</button>
+                            </div>
+                            <p class="text-xs text-gray-400 mt-1">Branch email lists and staff logins always count as staff. Any address on these domains does too.</p>
+                            <p id="se-msg" class="text-sm mt-2"></p>
+                        </div>
+                    </details>
                     <div id="admins-table-container" class="bg-white rounded-xl shadow-sm border overflow-hidden">
                         <table class="w-full">
                             <thead class="bg-gray-50 border-b">
@@ -3040,7 +3060,7 @@
         if (section === 'kits') ktInit();
         if (section === 'promotions') loadAdminPromotions();
         if (section === 'orders') loadAdminOrders();
-        if (section === 'admins') loadAdminUsers();
+        if (section === 'admins') { loadAdminUsers(); loadStaffEmailSettings(); }
         if (section === 'audit') loadAuditLog();
         if (section === 'branding') loadBrandingInfo();
         if (section === 'tax') dtLoad();
@@ -10735,6 +10755,52 @@
             ? `<div class="text-xs text-gray-400 mt-0.5">Narrowed to ${a.companies.length} customer${a.companies.length === 1 ? '' : 's'}</div>`
             : '<div class="text-xs text-gray-400 mt-0.5">Every customer these branches serve</div>';
         return branchChips + companyNote;
+    }
+
+    // ---------- Email notifications to staff (routes/staff-email-settings-admin.js) ----------
+    let seData = null;
+    function renderStaffEmailSettings(flash) {
+        const d = seData; if (!d) return;
+        const on = d.steps.filter(s => s.enabled).length;
+        document.getElementById('se-summary').textContent = `${on} of ${d.steps.length} on`;
+        document.getElementById('se-list').innerHTML = d.steps.map(s => `
+            <div class="flex items-start gap-3 py-2.5">
+                <div class="flex-1"><div class="text-sm font-medium text-gray-800">${esc(s.label)}</div><div class="text-xs text-gray-500">${esc(s.blurb)}</div></div>
+                <button type="button" onclick="toggleStaffEmailStep('${s.key}')" ${d.can_edit ? '' : 'disabled'} aria-pressed="${s.enabled}" aria-label="${esc(s.label)}: ${s.enabled ? 'on' : 'off'}"
+                    class="text-2xl leading-none ${s.enabled ? 'text-green-600' : 'text-gray-300'} ${d.can_edit ? '' : 'opacity-50 cursor-not-allowed'}" title="${s.enabled ? 'On: staff get this email. Click to turn off.' : 'Off: staff do not get this email. Click to turn on.'}">
+                    <i class="fas fa-toggle-${s.enabled ? 'on' : 'off'}"></i></button>
+            </div>`).join('');
+        const dom = document.getElementById('se-domains');
+        if (document.activeElement !== dom) dom.value = (d.domains || []).join(', ');
+        dom.disabled = !d.can_edit;
+        document.getElementById('se-save-domains').disabled = !d.can_edit;
+        const msg = document.getElementById('se-msg');
+        msg.className = 'text-sm mt-2 ' + (flash && flash.bad ? 'text-red-700' : 'text-green-700');
+        msg.textContent = flash ? flash.text : (d.can_edit ? '' : 'Only a full admin can change these.');
+    }
+    async function loadStaffEmailSettings() {
+        try {
+            const r = await adminFetch('/staff-email-settings');
+            const d = await r.json();
+            if (!r.ok) { document.getElementById('se-card').classList.add('hidden'); return; }
+            document.getElementById('se-card').classList.remove('hidden');
+            seData = d; renderStaffEmailSettings();
+        } catch (_) { document.getElementById('se-card').classList.add('hidden'); }
+    }
+    async function saveStaffEmailSettings(body) {
+        const payload = body && body.domainsOnly
+            ? { domains: document.getElementById('se-domains').value.split(/[\s,;]+/).filter(Boolean) }
+            : body;
+        try {
+            const r = await adminFetch('/staff-email-settings', { method: 'PUT', body: JSON.stringify(payload) });
+            const d = await r.json();
+            if (!r.ok) { renderStaffEmailSettings({ text: d.error || 'Not saved.', bad: true }); return; }
+            const { message, ...rest } = d; seData = rest; renderStaffEmailSettings({ text: message || 'Saved.' });
+        } catch (_) { renderStaffEmailSettings({ text: 'Not saved.', bad: true }); }
+    }
+    function toggleStaffEmailStep(key) {
+        const s = seData && seData.steps.find(x => x.key === key); if (!s) return;
+        saveStaffEmailSettings({ steps: { [key]: !s.enabled } });
     }
 
     async function loadAdminUsers() {

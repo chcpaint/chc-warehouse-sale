@@ -101,7 +101,7 @@ router.post('/', async (req, res) => {
         if (error) throw error;
 
         try {
-            const { customerTo, replyTo } = await resolveOrderRecipients({ company_id: companyId });
+            const { customerTo, replyTo } = await resolveOrderRecipients({ company_id: companyId }, { step: 'staff_note' });
             if (customerTo.length) {
                 sendContactNote({
                     to: customerTo, replyTo,

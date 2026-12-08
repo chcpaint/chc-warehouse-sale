@@ -20,6 +20,7 @@ const crypto = require('node:crypto');
 const { supabaseAdmin } = require('./supabase');
 const { validEmails } = require('./recipients');
 const { sendLowStockAlert, sendReorderRaised } = require('./email');
+const { forStep } = require('./staff-email-prefs');
 const { moduleSettings } = require('./modules');
 
 /** Identical content inside this window is treated as already sent. */
@@ -38,11 +39,13 @@ async function alertRecipients(companyId, settings) {
         .single();
 
     const cfg = company?.email_config || {};
-    const recipients = validEmails([
+    // Staff on the customer's lists are copied only if the distributor has
+    // "Low-stock and reorder alerts" switched on for staff.
+    const recipients = await forStep(companyId, 'stock_alerts', validEmails([
         ...(company?.contact_email ? [company.contact_email] : []),
         ...(Array.isArray(cfg.manager_emails) ? cfg.manager_emails : []),
         ...(Array.isArray(settings?.alert_emails) ? settings.alert_emails : [])
-    ]);
+    ]));
 
     return { companyName: company?.name || '', recipients };
 }

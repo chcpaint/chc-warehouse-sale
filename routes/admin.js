@@ -174,6 +174,8 @@ router.use('/companies/:companyId/targets', requireCompanyAccess, require('./spe
 router.use('/companies/:companyId/fees-rebates', require('./fee-rules-admin'));
 // Item requests across customers (migration 072); every staff role, scoped like Orders.
 router.use('/item-requests', require('./item-requests-admin'));
+// Which order steps email staff (Staff > Email notifications). Full admins change it.
+router.use('/staff-email-settings', require('./staff-email-settings-admin'));
 // Ordering rules and approval passcodes (migration 071).
 router.use('/companies/:companyId/ordering-rules', require('./ordering-rules-admin'));
 // Per-customer, per-item price editor. Its own role gate (super_admin, company
@@ -887,7 +889,7 @@ async function handleInvoiceUpload(req, res, { followup }) {
         // gets the file itself on their side; CHC branch staff still get the notice.
         let attached = false;
         try {
-            const { to: recipients, replyTo, customerTo, staffTo } = await resolveOrderRecipients(order);
+            const { to: recipients, replyTo, customerTo, staffTo } = await resolveOrderRecipients(order, { step: 'invoice_ready' });
             if (recipients.length) {
                 const { data: company } = await supabaseAdmin.from('companies').select('name, slug, email_config').eq('id', companyId).single();
                 const retrieveUrl = `${process.env.APP_URL || ''}/store/${company?.slug || ''}`;
@@ -2441,7 +2443,7 @@ router.put('/orders/:orderId/status', async (req, res) => {
             try {
                 const { data: company } = await supabaseAdmin
                     .from('companies').select('name, settings').eq('id', order.company_id).single();
-                const { to, replyTo } = await resolveOrderRecipients({ ...order, company_id: order.company_id, location_id: order.location_id });
+                const { to, replyTo } = await resolveOrderRecipients({ ...order, company_id: order.company_id, location_id: order.location_id }, { step: 'order_status' });
                 if (to.length) {
                     sendOrderStatusUpdate({
                         to, replyTo,
@@ -2528,7 +2530,7 @@ router.put('/companies/:companyId/orders/:orderId/close', requireOrderAccess, as
 
         // Non-blocking payment-received confirmation to the same recipients as the order.
         try {
-            const { to: recipients, replyTo } = await resolveOrderRecipients(order);
+            const { to: recipients, replyTo } = await resolveOrderRecipients(order, { step: 'order_closed' });
             if (recipients.length) {
                 const { data: company } = await supabaseAdmin.from('companies').select('name').eq('id', companyId).single();
                 sendOrderClosed({ to: recipients, replyTo, order: { order_number: order.order_number, id: order.id }, companyName: company?.name || '' })
@@ -2737,7 +2739,7 @@ router.post('/companies/:companyId/orders/:orderId/notes', requireOrderAccess, a
 
         try {
             const { data: company } = await supabaseAdmin.from('companies').select('name').eq('id', companyId).single();
-            const { customerTo, replyTo } = await resolveOrderRecipients(order);
+            const { customerTo, replyTo } = await resolveOrderRecipients(order, { step: 'staff_note' });
             if (customerTo.length) {
                 sendOrderNoteAdded({
                     to: customerTo, replyTo,

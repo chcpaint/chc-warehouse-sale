@@ -17,6 +17,7 @@
  */
 
 const { supabaseAdmin } = require('./supabase');
+const { forStep } = require('./staff-email-prefs');
 const { checkImageUpload } = require('./image-upload');
 
 const BUCKET = 'item-request-photos';
@@ -93,8 +94,13 @@ function inboxOf(distributor) {
     return FALLBACK_INBOX;
 }
 
+/**
+ * Who is emailed about a customer's new request: the distributor's inbox,
+ * unless the distributor has "New item requests" switched off for its staff
+ * (utils/staff-email-prefs.js), when nobody is -- the console badge still shows it.
+ */
 async function inboxForCompany(companyId) {
-    return inboxOf(await distributorFor(companyId));
+    return forStep(companyId, 'item_request', inboxOf(await distributorFor(companyId)));
 }
 
 /** Validate and save the inbox list on a distributor. */

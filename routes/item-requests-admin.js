@@ -360,7 +360,7 @@ router.put('/:id', async (req, res) => {
         if (status !== 'open' && b.notify !== false) {
             let to = saved.requested_by_email ? [saved.requested_by_email] : [];
             if (!to.length) {
-                try { ({ customerTo: to } = await resolveOrderRecipients({ company_id: row.company_id, location_id: row.location_id })); }
+                try { ({ customerTo: to } = await resolveOrderRecipients({ company_id: row.company_id, location_id: row.location_id }, { step: 'item_request_done' })); }
                 catch (_) { to = []; }
             }
             const { data: company } = await supabaseAdmin.from('companies').select('name, slug').eq('id', row.company_id).maybeSingle();

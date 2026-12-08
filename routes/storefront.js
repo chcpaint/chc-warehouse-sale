@@ -14,6 +14,7 @@ const { normalizeOptions: acctOptions, accountingExportFor } = require('../utils
 const { paymentsEnabled, publicPaymentConfig, getStripe } = require('../utils/payments');
 const { barcodeVariants, canonicalBarcode } = require('../utils/inventory');
 const { resolveOrderRecipients, validEmails } = require('../utils/recipients');
+const { forStep } = require('../utils/staff-email-prefs');
 
 // Where every "Contact CHC" message is emailed (comma-separated list allowed).
 const CONTACT_NOTES_INBOX = validEmails(String(process.env.CONTACT_NOTES_TO || 'info@chcpaint.com').split(','));
@@ -1111,7 +1112,7 @@ async function placeOrder(req, body, opts = {}) {
         try {
             const { staffTo, customerTo, to: recipients, replyTo } = await resolveOrderRecipients({
                 company_id: companyId, location_id: locationRow.id, contact_email
-            });
+            }, { step: 'order_placed' });
 
             // poCompany.settings was already fetched above for tax/delivery-fee
             // — reused here rather than a second read of the same row.
@@ -1410,7 +1411,7 @@ router.post('/:slug/orders/:orderId/notes', requireCompanyAuth, async (req, res)
         if (updErr) throw updErr;
 
         try {
-            const { staffTo, replyTo } = await resolveOrderRecipients(order);
+            const { staffTo, replyTo } = await resolveOrderRecipients(order, { step: 'customer_message' });
             if (staffTo.length) {
                 sendOrderNoteAdded({
                     to: staffTo, replyTo,
@@ -1511,9 +1512,11 @@ router.post('/:slug/contact-notes', requireCompanyAuth, async (req, res) => {
         try {
             ({ staffTo, replyTo } = await resolveOrderRecipients({
                 company_id: req.company.id, location_id: locationId, contact_email: authorEmail
-            }));
+            }, { step: 'customer_message' }));
         } catch (e) { console.error('Contact note recipients error (non-blocking):', e.message); }
-        const recipients = validEmails([...CONTACT_NOTES_INBOX, ...staffTo]);
+        let inbox = CONTACT_NOTES_INBOX;
+        try { inbox = await forStep(req.company.id, 'customer_message', CONTACT_NOTES_INBOX); } catch (_) { /* keep the inbox */ }
+        const recipients = validEmails([...inbox, ...staffTo]);
         if (recipients.length) {
             sendContactNote({
                 to: recipients, replyTo,

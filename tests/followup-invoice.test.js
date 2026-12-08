@@ -141,10 +141,14 @@ function baseOrder(overrides = {}) {
     };
 }
 
+// These tests are about who gets each email when staff are copied on every
+// step (the old behaviour); tests/staff-email-prefs.test.js covers the switches.
+const ALL_STAFF_EMAILS_ON = { steps: { order_placed: true, customer_message: true, item_request: true, order_status: true, invoice_ready: true, order_closed: true, staff_note: true, item_request_done: true, stock_alerts: true } };
+
 function reset(opts = {}) {
     fake = createFakeSupabase({
         distributors: [
-            { id: CHC_ID, name: 'CHC Paint & Auto Body Supplies', slug: 'chc', custom_domain: null, is_active: true, is_default: true, settings: opts.distributorSettings ?? { order_status_mode: 'simplified' } }
+            { id: CHC_ID, name: 'CHC Paint & Auto Body Supplies', slug: 'chc', custom_domain: null, is_active: true, is_default: true, settings: opts.distributorSettings ?? { order_status_mode: 'simplified', staff_emails: ALL_STAFF_EMAILS_ON } }
         ],
         companies: [
             { id: CO, distributor_id: CHC_ID, name: 'Assured Collision', slug: 'assured', is_active: true, contact_email: 'shop@example.invalid', email_config: {}, settings: opts.companySettings || {} },
