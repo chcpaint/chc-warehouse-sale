@@ -885,4 +885,49 @@ async function sendItemRequestClosed(o) {
     }
 }
 
-module.exports = { sendOrderNotification, sendOrderStatusUpdate, sendOrderNoteAdded, sendContactNote, sendInvoiceReady, sendOrderClosed, sendTestEmail, sendLowStockAlert, sendReorderRaised, sendInvite, sendAdoptionReport, sendItemRequestNew, sendItemRequestClosed };
+/**
+ * Security alert: a customer's access code was locked after too many wrong tries.
+ * Always sent (it is not one of the order steps staff can switch off).
+ * @param {Object} o {to[], companyName, lockedAt, failures:[{ip,user_agent,created_at}], consoleUrl, maxFails}
+ */
+async function sendSignInLocked(o) {
+    if (!ensureInit()) return { sent: false, reason: 'not_configured' };
+    const to = (Array.isArray(o.to) ? o.to : [o.to]).map(x => String(x || '').trim()).filter(Boolean);
+    if (!to.length) return { sent: false, reason: 'no_recipient' };
+    const fromAddress = process.env.SMTP_FROM || process.env.EMAIL_FROM || 'promo@chcpaint.com';
+    const when = d => { try { return new Date(d).toLocaleString('en-CA', { timeZone: 'America/Toronto', dateStyle: 'medium', timeStyle: 'short' }); } catch (_) { return String(d || ''); } };
+    const rows = (o.failures || []).slice(0, 10);
+    const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <div style="background: #b91c1c; color: white; padding: 20px; border-radius: 8px 8px 0 0;">
+            <h2 style="margin: 0;">${o.warningOnly ? 'Wrong access codes' : 'Sign-in locked'}: ${escHtml(o.companyName)}</h2>
+            <p style="margin: 5px 0 0; opacity: 0.95;">${escHtml(String(o.maxFails || 5))} wrong access codes \u00b7 locked ${escHtml(when(o.lockedAt))}</p>
+        </div>
+        <div style="padding: 20px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px; color:#111827;">
+            <p>Someone entered the wrong access code for <strong>${escHtml(o.companyName)}</strong> ${escHtml(String(o.maxFails || 5))} times from devices that have never signed in to it. ${o.warningOnly ? 'Nothing was locked: for the first week after this protection went live, wrong codes only send this warning while every shop\u2019s devices are being remembered.' : 'The code is now locked for new devices.'}</p>
+            <p><strong>Shops already using the portal are not affected:</strong> devices that have signed in before keep working.</p>
+            <p>If this was a shop that forgot its code, unlock it and give them the code. If nobody at the shop was trying, consider changing the code before you unlock it.</p>
+            ${rows.length ? `<table style="width:100%;border-collapse:collapse;font-size:13px;margin:12px 0;">
+                <tr style="background:#f9fafb;text-align:left;"><th style="padding:6px;">When</th><th style="padding:6px;">From</th><th style="padding:6px;">Device</th></tr>
+                ${rows.map(f => `<tr style="border-top:1px solid #e5e7eb;"><td style="padding:6px;white-space:nowrap;">${escHtml(when(f.created_at))}</td><td style="padding:6px;">${escHtml(f.ip || 'unknown')}</td><td style="padding:6px;color:#6b7280;">${escHtml(String(f.user_agent || '').slice(0, 80))}</td></tr>`).join('')}
+            </table>` : ''}
+            ${o.consoleUrl ? `<p style="margin:24px 0;"><a href="${escHtml(o.consoleUrl)}" style="background:#1d4ed8;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:600;display:inline-block">Open the console to unlock</a></p>` : ''}
+            <p style="color:#6b7280;font-size:13px;">A CHC admin or branch manager can unlock it from Orders in the console. The customer's owner can unlock it from Settings in their store.</p>
+            <p style="margin-top: 20px; color: #9ca3af; font-size: 12px;">Automated security alert from the refinishAI ordering platform.</p>
+        </div>
+    </div>`;
+    const text = `Sign-in locked: ${o.companyName}\n\n${o.maxFails || 5} wrong access codes from devices that have never signed in. Locked ${when(o.lockedAt)}.\n` +
+        `Shops already using the portal are not affected.\n\n` +
+        rows.map(f => `${when(f.created_at)}  ${f.ip || 'unknown'}  ${String(f.user_agent || '').slice(0, 60)}`).join('\n') +
+        (o.consoleUrl ? `\n\nUnlock: ${o.consoleUrl}\n` : '\n');
+    try {
+        await sgMail.send({ to, from: fromAddress, subject: o.warningOnly ? `Warning: ${o.maxFails || 5} wrong access codes for ${o.companyName}` : `Sign-in locked: ${o.companyName} (too many wrong codes)`, text, html });
+        return { sent: true };
+    } catch (err) {
+        const errMsg = err.response?.body?.errors?.[0]?.message || err.message;
+        console.error('Sign-in locked email failed:', errMsg);
+        return { sent: false, error: errMsg };
+    }
+}
+
+module.exports = { sendOrderNotification, sendOrderStatusUpdate, sendOrderNoteAdded, sendContactNote, sendInvoiceReady, sendOrderClosed, sendTestEmail, sendLowStockAlert, sendReorderRaised, sendInvite, sendAdoptionReport, sendItemRequestNew, sendItemRequestClosed, sendSignInLocked };

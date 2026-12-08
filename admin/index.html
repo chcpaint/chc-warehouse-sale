@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="robots" content="noindex, nofollow, noarchive">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>refinishAI Admin Console</title>
     <script src="https://cdn.tailwindcss.com"></script>
@@ -1079,6 +1080,8 @@
 
                 <!-- Orders Management -->
                 <section id="section-orders" class="hidden fade-in">
+                    <!-- Customers locked after too many wrong access codes (routes/sign-in-locks-admin.js) -->
+                    <div id="signin-locks" class="hidden mb-4 space-y-2"></div>
                     <div class="flex justify-between items-center mb-4 flex-wrap gap-3">
                         <div class="flex gap-3 items-center flex-wrap">
                             <select id="admin-order-company" onchange="onOrderCompanyChange()" class="px-3 py-1 border rounded-lg text-sm bg-white">
@@ -3059,7 +3062,7 @@
         if (section === 'master') mtInit();
         if (section === 'kits') ktInit();
         if (section === 'promotions') loadAdminPromotions();
-        if (section === 'orders') loadAdminOrders();
+        if (section === 'orders') { loadAdminOrders(); loadSignInLocks(); }
         if (section === 'admins') { loadAdminUsers(); loadStaffEmailSettings(); }
         if (section === 'audit') loadAuditLog();
         if (section === 'branding') loadBrandingInfo();
@@ -10755,6 +10758,41 @@
             ? `<div class="text-xs text-gray-400 mt-0.5">Narrowed to ${a.companies.length} customer${a.companies.length === 1 ? '' : 's'}</div>`
             : '<div class="text-xs text-gray-400 mt-0.5">Every customer these branches serve</div>';
         return branchChips + companyNote;
+    }
+
+    // ---------- Sign-in locks (routes/sign-in-locks-admin.js) ----------
+    async function loadSignInLocks(flash) {
+        const box = document.getElementById('signin-locks');
+        if (!box) return;
+        try {
+            const r = await adminFetch('/sign-in-locks');
+            const d = await r.json();
+            if (!r.ok) { box.classList.add('hidden'); return; }
+            const when = v => { try { return new Date(v).toLocaleString(); } catch (_) { return ''; } };
+            signInLockNames = Object.fromEntries((d.locks || []).map(l => [l.company_id, l.company_name]));
+            const rows = (d.locks || []).map(l => `
+                <div class="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3">
+                    <i class="fas fa-lock text-red-700"></i>
+                    <div class="flex-1 min-w-[16rem] text-sm text-red-900">
+                        <strong>${esc(l.company_name)}</strong>: sign-in locked for new devices after too many wrong access codes (${esc(when(l.locked_at))}). Devices already signed in still work.
+                        ${(l.failures || []).length ? `<div class="text-xs text-red-700 mt-0.5">Last tries: ${(l.failures || []).slice(0, 3).map(f => esc(when(f.created_at)) + (f.ip ? ' from ' + esc(f.ip) : '')).join('; ')}</div>` : ''}
+                    </div>
+                    ${d.can_unlock ? `<button type="button" onclick="unlockSignIn('${l.company_id}')" class="bg-red-700 hover:bg-red-800 text-white px-3 py-1.5 rounded-lg text-xs font-semibold"><i class="fas fa-lock-open mr-1"></i>Unlock</button>` : '<span class="text-xs text-red-700">Ask a manager or admin to unlock.</span>'}
+                </div>`).join('');
+            box.innerHTML = (flash ? `<div class="rounded-lg bg-green-50 border border-green-200 text-green-800 text-sm px-4 py-2">${esc(flash)}</div>` : '') + rows;
+            box.classList.toggle('hidden', !rows && !flash);
+        } catch (_) { box.classList.add('hidden'); }
+    }
+    let signInLockNames = {};
+    async function unlockSignIn(companyId) {
+        const name = signInLockNames[companyId] || 'this customer';
+        if (!confirm(`Unlock sign-in for ${name}?\n\nIf nobody at the shop was trying to sign in, change their access code first.`)) return;
+        try {
+            const r = await adminFetch(`/sign-in-locks/${companyId}/unlock`, { method: 'POST' });
+            const d = await r.json();
+            if (!r.ok) { alert(d.error || 'Could not unlock.'); return; }
+            loadSignInLocks(d.message);
+        } catch (_) { alert('Could not unlock.'); }
     }
 
     // ---------- Email notifications to staff (routes/staff-email-settings-admin.js) ----------

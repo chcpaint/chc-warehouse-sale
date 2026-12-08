@@ -302,7 +302,13 @@ const KNOWN_COLUMNS = {
         'created_at', 'updated_at',
         // Migration 076: one cart per shop.
         'location_id'
-    ])
+    ]),
+    // Migration 077: sign-in lock and remembered devices.
+    company_sign_in_guard: new Set([
+        'company_id', 'failed_count', 'first_failed_at', 'last_failed_at', 'locked_at', 'unlocked_at', 'unlocked_by', 'updated_at'
+    ]),
+    company_known_devices: new Set(['id', 'company_id', 'device_hash', 'first_seen_at', 'last_seen_at', 'user_agent', 'ip']),
+    company_sign_in_failures: new Set(['id', 'company_id', 'ip', 'user_agent', 'known_device', 'created_at'])
 };
 
 function assertKnownColumns(table, payload) {
@@ -556,6 +562,7 @@ function createFakeSupabase(seed = {}) {
         admin_users: [], admin_user_branches: [], admin_user_companies: [],
         // Added by migration 043: the shared storefront cart.
         cart_items: [],
+        company_sign_in_guard: [], company_known_devices: [], company_sign_in_failures: [],
         // Added by migration 067: scans that found no item.
         scan_exceptions: [], item_library: [], v_product_master: [],
         // Added by migration 069.

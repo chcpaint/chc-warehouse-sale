@@ -8,6 +8,7 @@
  *   PUT  /modules/:name       { enabled, confirm_dependents? }
  *   PUT  /inventory-features  { features: { receiving, counts, transfers, labels, analytics } }
  *   PUT  /invoices            { split_invoices }
+ *   POST /sign-in/unlock      unlock the access code after too many wrong tries
  *
  * So CHC does not have to manage these unless a customer asks. The same rules
  * as CHC's own Modules switch apply (utils/modules.js): a module that needs
@@ -30,6 +31,7 @@ const express = require('express');
 const { supabaseAdmin } = require('../utils/supabase');
 const { MODULES, moduleStatus, canSetModule, withModule, dependentsOf, moduleEnabled } = require('../utils/modules');
 const { inventorySettings, INVENTORY_FEATURES } = require('../utils/inventory');
+const guard = require('../utils/sign-in-guard');
 
 const router = express.Router({ mergeParams: true });
 
@@ -119,7 +121,8 @@ router.get('/', async (req, res) => {
     try {
         const company = await ownerGate(req, res, { write: false });
         if (!company) return;
-        res.json(view(company));
+        const g = await guard.guardOf(company.id);
+        res.json({ ...view(company), sign_in_lock: g.locked ? { locked: true, locked_at: g.locked_at } : { locked: false } });
     } catch (err) {
         console.error('Self-serve settings load error:', err);
         res.status(500).json({ error: 'Could not load your settings.' });
@@ -196,6 +199,27 @@ router.put('/invoices', async (req, res) => {
     } catch (err) {
         console.error('Self-serve invoices error:', err);
         res.status(500).json({ error: 'Could not change that setting.' });
+    }
+});
+
+/**
+ * POST /sign-in/unlock -- the access code locked after too many wrong tries;
+ * the owner unlocks it. Allowed even when CHC manages the other settings
+ * (a lock is about getting in, not about options). Audited.
+ */
+router.post('/sign-in/unlock', async (req, res) => {
+    try {
+        const company = await ownerGate(req, res, { write: false });
+        if (!company) return;
+        const g = await guard.guardOf(company.id);
+        if (!g.locked) return res.json({ message: 'Sign-in is not locked.', sign_in_lock: { locked: false } });
+        const u = req.companyUser || {};
+        await guard.unlock(company.id, (u.name || u.email || 'Owner') + ' (owner)');
+        await audit(req, 'sign_in_unlocked', { locked_at: g.locked_at });
+        res.json({ message: 'Unlocked. New devices can sign in with your code again.', sign_in_lock: { locked: false } });
+    } catch (err) {
+        console.error('Self-serve unlock error:', err);
+        res.status(500).json({ error: 'Could not unlock.' });
     }
 });
 

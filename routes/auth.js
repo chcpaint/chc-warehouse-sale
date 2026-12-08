@@ -6,6 +6,30 @@ const { supabaseAdmin } = require('../utils/supabase');
 const { stripHtml, validateEmail } = require('../utils/sanitize');
 const { recordLogin } = require('../utils/people-activity');
 const { moduleEnabled } = require('../utils/modules');
+const guard = require('../utils/sign-in-guard');
+const { codeVersion, SESSION_DAYS } = require('../utils/session-check');
+const { sendSignInLocked } = require('../utils/email');
+
+// Store sign-ins last this long on a device (they used to end after a day).
+const STORE_SESSION = `${SESSION_DAYS}d`;
+
+/**
+ * Tell the distributor (CHC: info@chcpaint.com) that a customer's code locked.
+ * Never blocks or changes the answer to the person signing in.
+ */
+async function alertLocked(company, req, { warningOnly = false } = {}) {
+    try {
+        let q = supabaseAdmin.from('distributors').select('id, support_email, is_default');
+        q = company.distributor_id ? q.eq('id', company.distributor_id) : q.eq('is_default', true);
+        const { data: d } = await q.maybeSingle();
+        const to = [(d && d.support_email) || 'info@chcpaint.com'];
+        const failures = await guard.recentFailures(company.id, 10);
+        const base = (process.env.APP_URL || process.env.PUBLIC_URL || 'https://chcsale.com').replace(/\/$/, '');
+        await sendSignInLocked({ to, companyName: company.name, lockedAt: new Date().toISOString(), failures, consoleUrl: `${base}/admin`, maxFails: guard.MAX_FAILS, warningOnly });
+        await supabaseAdmin.from('audit_log').insert({ admin_id: null, action: warningOnly ? 'sign_in_lock_warning' : 'sign_in_locked', entity_type: 'company', entity_id: company.id,
+            details: { attempts: guard.MAX_FAILS, alerted: to, ip: guard.clientIp(req) }, ip_address: req.ip });
+    } catch (e) { console.error('Sign-in locked alert failed (non-blocking):', e.message); }
+}
 
 const router = express.Router();
 
@@ -47,10 +71,33 @@ router.post('/company-login', async (req, res) => {
             return res.status(403).json({ error: 'This company account is currently inactive.' });
         }
 
+        // 5 wrong codes from new devices lock the code for new devices
+        // (utils/sign-in-guard.js). A device that has signed in before is
+        // remembered and always gets through, so a lock never stops a shop
+        // that already uses the portal. While locked, a new device is refused
+        // before the code is checked, so guessing cannot carry on.
+        const device = guard.deviceHash(req.body.device_id);
+        const known = await guard.isKnown(company.id, device);
+        if (!known) {
+            const g = await guard.guardOf(company.id);
+            if (g.locked) {
+                return res.status(423).json({ locked: true,
+                    error: 'Sign-in is locked for new devices after too many wrong codes. Ask CHC or your account owner to unlock it.' });
+            }
+        }
+
         // Verify access code
         const validCode = await bcrypt.compare(accessCode, company.access_code);
         if (!validCode) {
-            return res.status(401).json({ error: 'Invalid company or access code.' });
+            const f = await guard.recordFailure(company.id, req, known);
+            if (f.warned) alertLocked(company, req, { warningOnly: true });
+            if (f.just_locked) {
+                alertLocked(company, req);
+                return res.status(423).json({ locked: true,
+                    error: 'Too many wrong codes. Sign-in is now locked for new devices. CHC has been told; ask CHC or your account owner to unlock it.' });
+            }
+            const left = f.counted ? Math.max(0, guard.MAX_FAILS - f.failed_count) : null;
+            return res.status(401).json({ error: 'Invalid company or access code.' + (left !== null && left <= 3 ? ` ${left} ${left === 1 ? 'try' : 'tries'} left before sign-in locks.` : '') });
         }
 
         // A company that tracks who orders (People & activity) signs in as
@@ -65,14 +112,20 @@ router.post('/company-login', async (req, res) => {
             });
         }
 
-        // Generate JWT
+        await guard.recordSuccess(company.id);
+        if (device) await guard.remember(company.id, device, req);
+
+        // Generate JWT. `cv` ties the session to this access code: when CHC
+        // changes the code, every device signed in with the old one is signed
+        // out (middleware/auth.js), even though sessions now last 30 days.
         const token = jwt.sign({
             type: 'company',
             company_id: company.id,
             slug: company.slug,
             company_name: company.name,
-            distributor_id: company.distributor_id
-        }, process.env.JWT_SECRET, { expiresIn: '24h' });
+            distributor_id: company.distributor_id,
+            cv: codeVersion(company.access_code)
+        }, process.env.JWT_SECRET, { expiresIn: STORE_SESSION });
 
         res.json({
             token,
@@ -362,13 +415,17 @@ router.post('/company-user-login', async (req, res) => {
 
         await supabaseAdmin.from('company_users').update({ last_login: new Date().toISOString() }).eq('id', user.id);
         await recordLogin({ companyId: company.id, user, event: 'login', req });
+        // A personal login remembers the device too, so it is never caught by
+        // a lock on the shared code (and an owner can always sign in to unlock).
+        const device = guard.deviceHash(req.body.device_id);
+        if (device) await guard.remember(company.id, device, req);
 
         const token = jwt.sign({
             type: 'company_user',
             company_id: company.id, slug: company.slug, company_name: company.name,
             user_id: user.id, user_name: user.name, user_email: user.email, user_role: user.role,
             location_id: user.location_id, distributor_id: company.distributor_id
-        }, process.env.JWT_SECRET, { expiresIn: '24h' });
+        }, process.env.JWT_SECRET, { expiresIn: STORE_SESSION });
 
         res.json({
             token,
@@ -445,7 +502,7 @@ router.post('/company-accept-invite', async (req, res) => {
             company_id: company.id, slug: company.slug, company_name: company.name,
             user_id: user.id, user_name: user.name, user_email: user.email, user_role: user.role,
             location_id: user.location_id, distributor_id: company.distributor_id
-        }, process.env.JWT_SECRET, { expiresIn: '24h' });
+        }, process.env.JWT_SECRET, { expiresIn: STORE_SESSION });
 
         res.json({
             token: jwtToken,

@@ -1,0 +1,3 @@
+# A private ordering portal for CHC's customers. Nothing here is for search engines.
+User-agent: *
+Disallow: /

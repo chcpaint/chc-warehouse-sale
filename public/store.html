@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="robots" content="noindex, nofollow, noarchive">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>refinishAI</title>
     <!-- Home-screen install for the shop floor, used by the optional refinishAI
@@ -939,6 +940,10 @@
         loadPlatformLogo();
         track('visit');
 
+        // A sign-in is kept on this device for 30 days: put it back if this tab
+        // has none yet (see rememberSession below).
+        restoreRememberedSession();
+
         // Check for existing session
         const savedToken = sessionStorage.getItem('chc_token');
         const savedCompany = sessionStorage.getItem('chc_company');
@@ -961,6 +966,70 @@
             loadCompanyInfo();
         }
     });
+
+    // ============================================================
+    // THIS DEVICE, AND STAYING SIGNED IN (30 days)
+    //
+    // deviceId(): a random id this browser keeps, sent with every sign-in and
+    // store call. A device that has signed in before is remembered by the
+    // server, so a lock after too many wrong codes never stops it
+    // (utils/sign-in-guard.js).
+    //
+    // The working session stays in sessionStorage as before; a copy is kept in
+    // localStorage per store so closing the browser does not sign the shop out.
+    // The server ends it early if the access code is changed or a login is
+    // switched off. Sign out clears both.
+    // ============================================================
+    function deviceId() {
+        try {
+            let id = localStorage.getItem('chc_device');
+            if (!id || !/^[A-Za-z0-9_-]{20,128}$/.test(id)) {
+                const bytes = new Uint8Array(24);
+                (window.crypto || window.msCrypto).getRandomValues(bytes);
+                id = btoa(String.fromCharCode.apply(null, bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+                localStorage.setItem('chc_device', id);
+            }
+            return id;
+        } catch (e) { return ''; }
+    }
+    const rememberKey = () => 'chc_remember:' + (state.slug || '');
+    function tokenExpired(token) {
+        try {
+            const p = JSON.parse(atob(String(token).split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+            return !p.exp || p.exp * 1000 < Date.now() + 60 * 1000;
+        } catch (e) { return true; }
+    }
+    function rememberSession() {
+        try {
+            if (!state.token || !state.slug) return;
+            localStorage.setItem(rememberKey(), JSON.stringify({
+                token: state.token,
+                company: sessionStorage.getItem('chc_company'),
+                user: sessionStorage.getItem('chc_user'),
+                location: sessionStorage.getItem('chc_location')
+            }));
+        } catch (e) { /* storage blocked: the session just lasts for this tab */ }
+    }
+    function forgetSession() { try { localStorage.removeItem(rememberKey()); } catch (e) {} }
+    function restoreRememberedSession() {
+        try {
+            if (sessionStorage.getItem('chc_token')) return;
+            const saved = JSON.parse(localStorage.getItem(rememberKey()) || 'null');
+            if (!saved || !saved.token || tokenExpired(saved.token)) { forgetSession(); return; }
+            sessionStorage.setItem('chc_token', saved.token);
+            if (saved.company) sessionStorage.setItem('chc_company', saved.company);
+            if (saved.user) sessionStorage.setItem('chc_user', saved.user);
+            if (saved.location) sessionStorage.setItem('chc_location', saved.location);
+        } catch (e) { forgetSession(); }
+    }
+    // The server ended this session (code changed, login switched off, or it
+    // ran out): back to the sign-in screen with the reason.
+    function sessionEnded(message) {
+        forgetSession();
+        logout();
+        const errorEl = document.getElementById('login-error');
+        if (errorEl) { errorEl.textContent = message || 'Please sign in again.'; errorEl.classList.remove('hidden'); }
+    }
 
     // ============================================================
     // PLATFORM LOGO
@@ -1051,7 +1120,7 @@
             const resp = await fetch(`${API_BASE}/auth/company-login`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ slug: state.slug, access_code: code })
+                body: JSON.stringify({ slug: state.slug, access_code: code, device_id: deviceId() })
             });
 
             const data = await resp.json();
@@ -1066,6 +1135,7 @@
             state.company = data.company;
             sessionStorage.setItem('chc_token', data.token);
             sessionStorage.setItem('chc_company', JSON.stringify(data.company));
+            rememberSession();
             track('login');
 
             // Access code verified — now require the user to select their location
@@ -1125,7 +1195,7 @@
         try {
             const resp = await fetch(`${API_BASE}/auth/company-user-login`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ slug: state.slug, email, password })
+                body: JSON.stringify({ slug: state.slug, email, password, device_id: deviceId() })
             });
             const data = await resp.json();
             if (!resp.ok) { errorEl.textContent = data.error || 'Sign in failed.'; errorEl.classList.remove('hidden'); return; }
@@ -1133,6 +1203,7 @@
             sessionStorage.setItem('chc_token', data.token);
             sessionStorage.setItem('chc_company', JSON.stringify(data.company));
             sessionStorage.setItem('chc_user', JSON.stringify(data.user));
+            rememberSession();
             track('login');
             promptLocationSelection();
         } catch (err) {
@@ -1259,6 +1330,7 @@
             return;
         }
         sessionStorage.setItem('chc_location', JSON.stringify(state.location));
+        rememberSession();
         track('enter', state.location.id);
         showApp();
     }
@@ -1267,6 +1339,7 @@
         if (state.companyUser) { logout(); showUserLogin(); return; }
         state.location = null;
         sessionStorage.removeItem('chc_location');
+        rememberSession();
         document.getElementById('selected-location-id').value = '';
         document.getElementById('location-search').value = '';
         document.getElementById('enter-store-btn').disabled = true;
@@ -1278,6 +1351,7 @@
 
     function logout() {
         if (window.RAI) window.RAI.teardown();
+        forgetSession();
         sessionStorage.removeItem('chc_token');
         sessionStorage.removeItem('chc_company');
         sessionStorage.removeItem('chc_location');
@@ -4075,6 +4149,7 @@
     // UTILITIES
     // ============================================================
     function apiFetch(path, options = {}) {
+        const dev = deviceId();
         return fetch(`${API_BASE}${path}`, {
             ...options,
             headers: {
@@ -4083,8 +4158,18 @@
                 // The shop chosen at sign-in: the cart is per shop (migration 076),
                 // so two shops on one account never share or check out each other's cart.
                 ...(state.location && state.location.id ? { 'X-Location-Id': state.location.id } : {}),
+                ...(dev ? { 'X-Device-Id': dev } : {}),
                 ...(options.headers || {})
             }
+        }).then(resp => {
+            // Only the sign-in check answers like this; anything else that says
+            // 401 (an approval passcode, say) is left to its own screen.
+            if (resp.status === 401 && state.token) {
+                resp.clone().json().then(d => {
+                    if (d && (d.code === 'code_changed' || d.code === 'login_off' || d.error === 'Invalid or expired token.')) sessionEnded(d.error === 'Invalid or expired token.' ? 'Your sign-in has ended. Please sign in again.' : d.error);
+                }).catch(() => {});
+            }
+            return resp;
         });
     }
 

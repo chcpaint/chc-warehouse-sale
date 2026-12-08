@@ -81,6 +81,7 @@
             <p class="ss-lead">Switch parts of your console on or off. Turning something off never deletes anything; switching it back on restores it. Changes apply to every shop.</p>
             ${locked ? '<div class="ss-note lock"><i class="fas fa-lock" style="margin-right:6px"></i>CHC manages these settings for your account. Ask your CHC rep to change them.</div>' : ''}
             ${note ? `<div class="ss-note ${note.kind}">${esc(note.text)}</div>` : ''}
+            ${d.sign_in_lock && d.sign_in_lock.locked ? `<div class="ss-note err" style="display:flex;gap:10px;align-items:center"><span style="flex:1"><i class="fas fa-lock" style="margin-right:6px"></i>Sign-in is locked for new devices after too many wrong access codes${d.sign_in_lock.locked_at ? ' (' + esc(new Date(d.sign_in_lock.locked_at).toLocaleString()) + ')' : ''}. Devices already signed in still work. If nobody here was trying, ask CHC to change your code first.</span><button class="ss-link" data-act="unlock">Unlock</button></div>` : ''}
             <div class="ss-g"><h4>Ordering</h4>
                 <div class="ss-row"><div class="t"><b>Ordering rules</b><span>Order limits, stock limits, orders on hold and items that need a manager, with your approval passcodes.</span></div>
                     <button class="ss-link" data-act="rules">Open</button></div>
@@ -138,6 +139,15 @@
             const f = data.inventory_features.find(x => x.name === b.dataset.feature);
             apply(await call('/inventory-features', { features: { [f.name]: !f.enabled } }));
         });
+        const ul = box.querySelector('[data-act="unlock"]');
+        // eslint-disable-next-line no-undef
+        if (ul) ul.onclick = async () => {
+            // eslint-disable-next-line no-undef
+            const resp = await apiFetch(`/store/${state.slug}/settings/sign-in/unlock`, { method: 'POST' });
+            const out = await resp.json().catch(() => ({}));
+            if (resp.ok) { data = { ...data, sign_in_lock: { locked: false } }; draw({ kind: 'ok', text: out.message || 'Unlocked.' }); }
+            else draw({ kind: 'err', text: out.error || 'Could not unlock.' });
+        };
         const sp = box.querySelector('[data-act="split"]');
         if (sp) sp.onclick = async () => apply(await call('/invoices', { split_invoices: !data.split_invoices }));
         const rules = box.querySelector('[data-act="rules"]');

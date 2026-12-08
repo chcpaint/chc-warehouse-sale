@@ -1,6 +1,8 @@
 const jwt = require('jsonwebtoken');
 const { supabaseAdmin } = require('../utils/supabase');
 const { orderInScope, companyInScope, isHeadOffice } = require('../utils/order-scope');
+const { codeStillCurrent, userStillActive } = require('../utils/session-check');
+const { rememberSoon } = require('../utils/sign-in-guard');
 
 /**
  * Verify a storefront session token.
@@ -56,7 +58,7 @@ function scopedTokenAllows(decoded, req) {
     return true;
 }
 
-function requireCompanyAuth(req, res, next) {
+async function requireCompanyAuth(req, res, next) {
     const token = req.headers.authorization?.replace('Bearer ', '');
     if (!token) {
         return res.status(401).json({ error: 'Access denied. No token provided.' });
@@ -86,6 +88,23 @@ function requireCompanyAuth(req, res, next) {
         if (req.distributor && decoded.distributor_id && decoded.distributor_id !== req.distributor.id) {
             return res.status(401).json({ error: 'Invalid or expired token.' });
         }
+
+        // Sessions last 30 days, so check they should still be open: the access
+        // code has not been changed since, and a personal login is still on
+        // (utils/session-check.js). Unreachable database = allowed.
+        if (decoded.type === 'company' && decoded.cv && decoded.scope === undefined) {
+            if (await codeStillCurrent(decoded.company_id, decoded.cv) === false) {
+                return res.status(401).json({ error: 'The access code for this account was changed. Sign in again with the new code.', code: 'code_changed' });
+            }
+        }
+        if (decoded.type === 'company_user' && decoded.user_id) {
+            if (await userStillActive(decoded.company_id, decoded.user_id) === false) {
+                return res.status(401).json({ error: 'This login has been switched off. Ask your account owner or CHC.', code: 'login_off' });
+            }
+        }
+        // A signed-in device is remembered, so it is never caught by a lock on
+        // the shared code (utils/sign-in-guard.js). At most once an hour.
+        if (req.headers['x-device-id'] && decoded.scope === undefined) rememberSoon(decoded.company_id, req.headers['x-device-id'], req);
 
         if (decoded.type === 'company') {
             req.company = { id: decoded.company_id, slug: decoded.slug, name: decoded.company_name };
@@ -339,6 +358,11 @@ const ORDER_DESK_ALLOW = [
     // the desk can complete the request itself (routes/item-requests-admin.js
     // scopes it to their own customers and fixes the price for non-managers).
     ['GET', /^\/item-requests\/[^/]+\/master$/],
+    // Sign-in locks (too many wrong access codes): every staff account sees
+    // the customers it serves that are locked; routes/sign-in-locks-admin.js
+    // lets only managers and admins press Unlock.
+    ['GET', /^\/sign-in-locks$/],
+    ['POST', /^\/sign-in-locks\/[^/]+\/unlock$/],
     ['POST', /^\/item-requests\/[^/]+\/add-from-master$/],
     ['GET', /^\/whoami$/],
     ['PUT', /^\/me\/password$/]

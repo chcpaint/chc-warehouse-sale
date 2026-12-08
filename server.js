@@ -24,6 +24,11 @@ app.set('trust proxy', 1);
 // A short id on every request, echoed in X-Request-Id and in error logs.
 app.use(require('./utils/request-id').requestId);
 
+// Private portal: no search engine may list, follow, cache or preview any of
+// it (pages, API answers, files). public/robots.txt says the same, and every
+// page carries a noindex meta tag.
+app.use((req, res, next) => { res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet, noimageindex'); next(); });
+
 // ============================================================
 // SECURITY MIDDLEWARE
 // ============================================================

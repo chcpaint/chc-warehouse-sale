@@ -176,6 +176,8 @@ router.use('/companies/:companyId/fees-rebates', require('./fee-rules-admin'));
 router.use('/item-requests', require('./item-requests-admin'));
 // Which order steps email staff (Staff > Email notifications). Full admins change it.
 router.use('/staff-email-settings', require('./staff-email-settings-admin'));
+// Customers locked after too many wrong access codes, and the Unlock button.
+router.use('/sign-in-locks', require('./sign-in-locks-admin'));
 // Ordering rules and approval passcodes (migration 071).
 router.use('/companies/:companyId/ordering-rules', require('./ordering-rules-admin'));
 // Per-customer, per-item price editor. Its own role gate (super_admin, company
