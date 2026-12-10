@@ -48,8 +48,18 @@ async function listUsers(companyId) {
             .order('created_at', { ascending: true }));
     }
 
+    // Who CHC ticked for the Manage screen (migration 078). Read on its own so
+    // the list still loads on a database without the column.
+    const manages = new Set();
+    try {
+        const { data: m, error: mErr } = await supabaseAdmin
+            .from('company_users').select('id, can_manage').eq('company_id', companyId).eq('can_manage', true);
+        if (!mErr) for (const r of m || []) manages.add(r.id);
+    } catch (_) { /* column not there yet */ }
+
     return (data || []).map(u => ({
         id: u.id, email: u.email, name: u.name, role: u.role,
+        can_manage: manages.has(u.id),
         location_id: u.location_id,
         location_name: u.company_locations?.name || null,
         group_id: u.group_id || null,
@@ -269,4 +279,21 @@ async function purgeUser({ company, userId, actorUserId }) {
     return { status: 200, body: { message: 'User permanently deleted.' } };
 }
 
-module.exports = { ROLES, listUsers, createUser, updateUser, resendInvite, requestPasswordReset, deactivateUser, purgeUser };
+/**
+ * Tick or untick a person for the Manage screen. CHC super admins only (the
+ * route checks); never reachable from a store.
+ */
+async function setCanManage({ company, userId, canManage }) {
+    if (!isValidUUID(userId)) return { status: 400, body: { error: 'Invalid user id.' } };
+    const { data, error } = await supabaseAdmin
+        .from('company_users').update({ can_manage: canManage === true, updated_at: new Date().toISOString() })
+        .eq('id', userId).eq('company_id', company.id).select('id, name, can_manage').maybeSingle();
+    if (error) {
+        if (/can_manage/.test(error.message || '')) return { status: 400, body: { error: 'Run migration 078 first.' } };
+        throw error;
+    }
+    if (!data) return { status: 404, body: { error: 'User not found.' } };
+    return { status: 200, body: { message: data.can_manage ? `${data.name} can use the Manage screen.` : `${data.name} no longer has the Manage screen.`, user: data } };
+}
+
+module.exports = { setCanManage, ROLES, listUsers, createUser, updateUser, resendInvite, requestPasswordReset, deactivateUser, purgeUser };

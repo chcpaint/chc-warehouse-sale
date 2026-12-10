@@ -271,6 +271,9 @@
                         <button id="settings-btn" onclick="window.SelfServe && SelfServe.open()" class="hidden text-gray-500 hover:text-blue-700 text-sm" title="Switch parts of your console on or off">
                             <i class="fas fa-sliders"></i> Settings
                         </button>
+                        <button id="manage-btn" onclick="window.ShopAdmin && ShopAdmin.open()" class="hidden text-gray-500 hover:text-blue-700 text-sm" title="People, shops, items, kiosks and stock">
+                            <i class="fas fa-screwdriver-wrench"></i> Manage
+                        </button>
                         <button id="people-btn" onclick="openPeople()" class="hidden text-gray-500 hover:text-blue-700 text-sm" title="Who orders and who signs in">
                             <i class="fas fa-chart-column"></i> Activity
                         </button>
@@ -1362,6 +1365,8 @@
         state.location = null;
         state.companyUser = null;
         state.cart = [];
+        { const mb = document.getElementById('manage-btn'); if (mb) mb.classList.add('hidden'); }
+        if (window.ShopAdmin) window.ShopAdmin.close();
         document.getElementById('app').classList.add('hidden');
         document.getElementById('login-screen').classList.remove('hidden');
         // Reset back to step 1 (access code)
@@ -1434,6 +1439,8 @@
             const actOn = !!(state.company && state.company.settings && state.company.settings.activity && state.company.settings.activity.enabled === true);
             if (peopleBtn) peopleBtn.classList.toggle('hidden', !(actOn && state.companyUser.role === 'owner'));
         }
+        // Manage: only the people CHC ticked; the server says who (routes/shop-admin-store.js).
+        if (window.ShopAdmin) window.ShopAdmin.check();
 
         applyReportAccess();
         if (window.INS) window.INS.init(state.company);
@@ -4258,6 +4265,7 @@
     <script src="/ppg-split.js"></script>
     <script src="/spend-targets.js"></script>
     <script src="/self-serve.js"></script>
+    <script src="/shop-admin.js"></script>
     <script src="/purchase-report.js"></script>
     <script src="/accounting-export.js"></script>
     <script src="/support-footer.js"></script>

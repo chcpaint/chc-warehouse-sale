@@ -144,6 +144,17 @@ const MODULES = {
         }
     },
 
+    shop_admin: {
+        name: 'shop_admin',
+        label: 'Manage screen (owners and managers)',
+        blurb: 'A Manage screen in the store for the people CHC ticks on the customer\u2019s Users list: invite staff and switch off people who have left, add shops and storage areas, add items from the master list or ask for new ones, kiosks, min / max, stock adjustments and labels. Super admins only.',
+        requires: ['users'],
+        released: true,
+        defaults: {
+            enabled: false
+        }
+    },
+
     insights: {
         name: 'insights',
         label: 'Insights (AI)',

@@ -21,7 +21,8 @@
  *     from a store.
  *   - Hide pricing, ShopSafe and anything unreleased.
  *
- * Who: an owner account for the whole company (not one tied to a single shop).
+ * Who: an owner account for the whole company (not one tied to a single shop),
+ * or a manager CHC has ticked for the Manage screen who covers every shop.
  * The shared access code can read nothing here. CHC can lock a customer's
  * settings from the console (settings.self_serve.locked); then this is
  * read-only and says to ask CHC. Every change is in the audit log.
@@ -32,6 +33,7 @@ const { supabaseAdmin } = require('../utils/supabase');
 const { MODULES, moduleStatus, canSetModule, withModule, dependentsOf, moduleEnabled } = require('../utils/modules');
 const { inventorySettings, INVENTORY_FEATURES } = require('../utils/inventory');
 const guard = require('../utils/sign-in-guard');
+const shopAdmin = require('../utils/shop-admin');
 
 const router = express.Router({ mergeParams: true });
 
@@ -75,11 +77,16 @@ async function audit(req, action, details) {
 /** An owner of the whole company, and not locked by CHC. Returns the company, or null after replying. */
 async function ownerGate(req, res, { write }) {
     const u = req.companyUser;
-    if (!u || u.role !== 'owner') {
+    // A manager CHC ticked for the Manage screen, covering every shop, counts
+    // as an owner here (utils/shop-admin.js).
+    const manager = u && u.role !== 'owner' ? await shopAdmin.managerOf(req.company.id, u).catch(() => ({ ok: false })) : null;
+    if (manager && manager.ok && manager.companyWide) {
+        // fall through to the company checks below
+    } else if (!u || u.role !== 'owner') {
         res.status(403).json({ error: 'Settings are for an owner account. Ask your owner, or CHC.' });
         return null;
     }
-    if (u.location_id) {
+    if (u.location_id && !(manager && manager.ok && manager.companyWide)) {
         res.status(403).json({ error: 'These settings cover every shop, so they are for an owner of the whole company. Ask your owner, or CHC.' });
         return null;
     }

@@ -103,7 +103,9 @@ const KNOWN_COLUMNS = {
         'id', 'company_id', 'location_id', 'name', 'token_hash', 'token_hint',
         'is_active', 'last_seen_at', 'created_at', 'revoked_at',
         // Migration 054: order-passcode lockout.
-        'order_fail_count', 'order_locked_until'
+        'order_fail_count', 'order_locked_until',
+        // Migration 078: per-tablet switches.
+        'allow_scan', 'allow_order'
     ]),
     kiosk_order_access: new Set(['company_id', 'passcode_hash', 'changed_at', 'changed_by']),
     kiosk_badges: new Set([
@@ -285,7 +287,9 @@ const KNOWN_COLUMNS = {
     company_users: new Set([
         'id', 'company_id', 'location_id', 'email', 'name', 'password_hash', 'role', 'is_active',
         'invite_token', 'invite_expires_at', 'invited_by', 'invited_by_type', 'last_login',
-        'created_at', 'updated_at', 'group_id'
+        'created_at', 'updated_at', 'group_id',
+        // Migration 078: ticked by CHC for the Manage screen.
+        'can_manage'
     ]),
     company_user_groups: new Set(['id', 'company_id', 'name', 'created_at', 'updated_at']),
     company_user_logins: new Set([

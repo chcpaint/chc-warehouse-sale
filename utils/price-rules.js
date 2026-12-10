@@ -94,7 +94,7 @@ function suggestCategory(name) {
     const n = String(name || '');
     if (!n) return null;
     if (NOT_A_CHEMICAL.test(n)) return null;
-    if (IS_A_CHEMICAL.some(re => re.test(n))) return 'Solvents/Chemicals';
+    if (IS_A_CHEMICAL.some(re => re.test(n))) return 'Solvents & Cleaners';
     return null;
 }
 

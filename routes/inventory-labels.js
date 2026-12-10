@@ -290,6 +290,9 @@ router.get('/sheet', async (req, res) => {
             location = data || null;
         }
 
+        // Just these items (the Manage screen's "Print label"), when given.
+        const only = String(req.query.product_ids || '').split(',').map(x => x.trim()).filter(isValidUUID).slice(0, 500);
+
         // Prefer levels (they carry bin and reorder points); fall back to the
         // catalogue when the company has not seeded stock yet.
         let rows = [];
@@ -301,9 +304,22 @@ router.get('/sheet', async (req, res) => {
             if (req.query.status && ['low', 'out', 'ok'].includes(req.query.status)) {
                 q = q.eq('stock_status', req.query.status);
             }
+            if (only.length) q = q.in('product_id', only);
             const { data } = await q.order('product_name').limit(limit);
             rows = data || [];
-        } else {
+        }
+        // An item with no stock row at that shop yet still gets its label.
+        if (only.length && rows.length < only.length) {
+            const have = new Set(rows.map(r => r.product_id));
+            const missing = only.filter(id => !have.has(id));
+            const { data } = await supabaseAdmin
+                .from('products').select('id, sku, name, brand')
+                .eq('company_id', companyId).in('id', missing);
+            rows = rows.concat((data || []).map(p => ({
+                product_id: p.id, sku: p.sku, product_name: p.name, brand: p.brand,
+                on_hand: null, min_point: null, max_point: null, bin_location: null
+            })));
+        } else if (!location) {
             const { data } = await supabaseAdmin
                 .from('products').select('id, sku, name, brand')
                 .eq('company_id', companyId).eq('is_active', true).order('brand').order('name').limit(limit);

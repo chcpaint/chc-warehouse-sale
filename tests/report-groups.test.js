@@ -67,6 +67,18 @@ test('PPG general items that are not paint are sundries', () => {
     }
 });
 
+test('the December 2026 category names keep PPG general items in sundries, and paint in PPG', () => {
+    // Names that say nothing on their own; only the category tells them apart.
+    for (const category of ['Shop Equipment', 'Booth & Air Filters', 'Safety (Masks, Suits & Gloves)', 'Paint Cups & Mixing',
+        'Air Supply, Hoses & Fittings', 'Spray Guns & Parts', 'Masking - Tape']) {
+        const c = group('PPG', 'PPG ColorPro Unit', { category });
+        assert.equal(c.group, 'sundries', category);
+    }
+    for (const category of ['Colour & Toners', 'Clearcoat, Hardeners & Additives', 'Primer & Sealer', 'Solvents & Cleaners']) {
+        assert.equal(group('PPG', 'EHP Deep Black 2L', { category }).group, 'ppg', category);
+    }
+});
+
 test('other brands are sundries; similar words do not make an item PPG', () => {
     assert.equal(group('3M', '3M Wetordry P1500').group, 'sundries');
     assert.equal(group('SEM', 'SEM environmental primer').group, 'sundries');

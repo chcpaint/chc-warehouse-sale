@@ -1775,6 +1775,9 @@ router.use('/:slug/inventory', require('./inventory-store'));
 // separate PPG/Sundries invoices); see routes/self-serve-store.js.
 router.use('/:slug/settings', requireCompanyAuth, require('./self-serve-store'));
 
+// The Manage screen for the people CHC ticks as a customer's managers (routes/shop-admin-store.js).
+router.use('/:slug/manage', require('./shop-admin-store'));
+
 // Spend targets by shop: PPG, Sundries, Total (migration 075); see routes/spend-targets.js.
 router.use('/:slug/targets', requireCompanyAuth, require('./spend-targets').makeStoreRouter({ moduleEnabled, hidePricingEnabled }));
 

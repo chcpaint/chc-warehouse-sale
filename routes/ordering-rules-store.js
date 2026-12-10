@@ -27,6 +27,7 @@
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const { supabaseAdmin } = require('../utils/supabase');
+const shopAdmin = require('../utils/shop-admin');
 const { requireCompanyAuth } = require('../middleware/auth');
 const { isValidUUID } = require('../utils/sanitize');
 const rules = require('../utils/ordering-rules');
@@ -61,6 +62,11 @@ function makeOrderingRulesRouter({ placeOrder }) {
     async function manager(req) {
         if (req.companyUser && req.companyUser.role === 'owner') {
             return { name: req.companyUser.name || 'Owner', location_id: req.companyUser.location_id || null, via: 'owner' };
+        }
+        // A manager CHC ticked for the Manage screen (utils/shop-admin.js).
+        if (req.companyUser) {
+            const m = await shopAdmin.managerOf(req.company.id, req.companyUser).catch(() => ({ ok: false }));
+            if (m.ok) return { name: m.user.name || 'Manager', location_id: m.locationId, via: 'manager' };
         }
         const raw = req.headers['x-rules-token'];
         if (!raw) return null;

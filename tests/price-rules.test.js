@@ -121,7 +121,7 @@ test('the chemistries we moved are recognised', () => {
         'Slow Reducer 5Ga',
         '3M Specialty Adhesive Remover Aerosol'
     ]) {
-        assert.equal(suggestCategory(name), 'Solvents/Chemicals', name);
+        assert.equal(suggestCategory(name), 'Solvents & Cleaners', name);
     }
 });
 
@@ -151,7 +151,7 @@ test('a category somebody chose is never overwritten', () => {
     // PPG DT1850 is a basecoat reducer, so the categoriser recognises it — but
     // it is filed under Colour on purpose, beside the paint it thins. A painter
     // looks for it there.
-    assert.equal(suggestCategory('DT1850 Basecoat Reducer'), 'Solvents/Chemicals');
+    assert.equal(suggestCategory('DT1850 Basecoat Reducer'), 'Solvents & Cleaners');
 
     const { applyCategory } = require('../utils/price-rules');
     assert.equal(applyCategory('DT1850 Basecoat Reducer', 'Colour'), 'Colour');
@@ -160,9 +160,9 @@ test('a category somebody chose is never overwritten', () => {
 
 test('an empty category, or Misc, is treated as a gap to fill', () => {
     const { applyCategory } = require('../utils/price-rules');
-    assert.equal(applyCategory('Gunwash 5Ga', null), 'Solvents/Chemicals');
-    assert.equal(applyCategory('Gunwash 5Ga', ''), 'Solvents/Chemicals');
-    assert.equal(applyCategory('Gunwash 5Ga', 'Misc'), 'Solvents/Chemicals',
+    assert.equal(applyCategory('Gunwash 5Ga', null), 'Solvents & Cleaners');
+    assert.equal(applyCategory('Gunwash 5Ga', ''), 'Solvents & Cleaners');
+    assert.equal(applyCategory('Gunwash 5Ga', 'Misc'), 'Solvents & Cleaners',
         'Misc is what an importer writes when it has nothing better, not a decision');
 });
 

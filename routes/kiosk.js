@@ -141,7 +141,9 @@ async function requireKiosk(req, res, next) {
 
         const { data: device } = await supabaseAdmin
             .from('kiosk_devices')
-            .select('id, company_id, location_id, name, is_active')
+            // '*' so this tablet's own switches (allow_scan / allow_order, migration
+            // 078) are read where they exist; a tablet without them does everything.
+            .select('*')
             .eq('token_hash', hashKioskToken(token))
             .maybeSingle();
 
@@ -223,6 +225,8 @@ router.get('/session', async (req, res) => {
         device: k.device.name,
         require_badge: k.options.require_badge,
         idle_seconds: k.options.idle_seconds,
+        // A manager can switch scanning out off on one tablet (an order-only tablet).
+        scan_out: k.device.allow_scan !== false,
         // Whether to show the green "Place Stock Order" bar at all.
         ordering: (await orderingState(k)).available
     });
@@ -244,6 +248,7 @@ router.get('/session', async (req, res) => {
 async function orderingState(k) {
     try {
         if (!k.options.order_enabled) return { available: false, reason: 'off' };
+        if (k.device.allow_order === false) return { available: false, reason: 'device_off' };
         if (moduleEnabled(k.company.settings, 'activity')) return { available: false, reason: 'individual_logins' };
         const { data, error } = await supabaseAdmin
             .from('kiosk_order_access').select('company_id').eq('company_id', k.company.id).maybeSingle();
@@ -282,6 +287,7 @@ async function checkPasscode(req, res, passcode) {
         res.status(403).json({
             error: state.reason === 'individual_logins'
                 ? 'This company\u2019s orders are placed by signed-in people, so the tablet cannot order.'
+                : state.reason === 'device_off' ? 'Ordering is switched off on this tablet. Ask your manager.'
                 : 'Ordering from this tablet is not set up. Ask your manager.',
             code: state.reason
         });
@@ -502,6 +508,10 @@ router.post('/scan-out', async (req, res) => {
     try {
         const k = req.kiosk;
         const body = req.body || {};
+
+        if (k.device.allow_scan === false) {
+            return res.status(403).json({ error: 'Scanning out is switched off on this tablet. Ask your manager.', code: 'scan_off' });
+        }
 
         const sessionId = String(body.session_id || '');
         if (!isValidUUID(sessionId)) return res.status(400).json({ error: 'This scan session is not valid. Start again.' });

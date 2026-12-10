@@ -10,7 +10,7 @@
 
 const express = require('express');
 const { supabaseAdmin } = require('../utils/supabase');
-const { requireFullAdmin, requireCompanyAccess } = require('../middleware/auth');
+const { requireFullAdmin, requireCompanyAccess, requireSuperAdmin } = require('../middleware/auth');
 const cu = require('../utils/company-users');
 
 const router = express.Router({ mergeParams: true });
@@ -56,6 +56,22 @@ router.put('/:id', async (req, res) => {
         });
         res.status(result.status).json(result.body);
     } catch (err) { console.error('CHC update company user:', err); res.status(500).json({ error: 'Failed to update that user.' }); }
+});
+
+// Tick who may use the customer's Manage screen. Super admins only.
+router.put('/:id/manage', requireSuperAdmin, async (req, res) => {
+    try {
+        const result = await cu.setCanManage({ company: req.targetCompany, userId: req.params.id, canManage: req.body && req.body.can_manage === true });
+        if (result.status === 200) {
+            try {
+                await supabaseAdmin.from('audit_log').insert({
+                    admin_id: req.admin.id, action: result.body.user.can_manage ? 'manage_screen_granted' : 'manage_screen_removed',
+                    entity_type: 'company_user', entity_id: req.params.id, details: { company_id: req.targetCompany.id, name: result.body.user.name }, ip_address: req.ip
+                });
+            } catch (e) { console.error('Audit log write failed:', e); }
+        }
+        res.status(result.status).json(result.body);
+    } catch (err) { console.error('CHC set manage:', err); res.status(500).json({ error: 'Failed to change that.' }); }
 });
 
 router.post('/:id/resend-invite', async (req, res) => {

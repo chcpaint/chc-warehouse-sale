@@ -27,6 +27,8 @@ const router = express.Router({ mergeParams: true });
 
 router.use(requireCompanyAccess);
 
+const SUPER_ADMIN_ONLY = new Set(['shop_admin']);
+
 async function loadCompany(companyId) {
     const { data } = await supabaseAdmin
         .from('companies')
@@ -105,6 +107,11 @@ router.put('/:name', async (req, res) => {
         const name = String(req.params.name || '');
         const spec = MODULES[name];
         if (!spec) return res.status(404).json({ error: `Unknown module "${name}".` });
+        // The Manage screen hands a customer's people control of users, kiosks
+        // and their item list, so only a super admin switches it.
+        if (SUPER_ADMIN_ONLY.has(name) && !(req.admin && req.admin.role === 'super_admin')) {
+            return res.status(403).json({ error: `Only a super admin can switch ${spec.label} on or off.` });
+        }
 
         const company = await loadCompany(req.params.companyId);
         if (!company) return res.status(404).json({ error: 'Company not found.' });

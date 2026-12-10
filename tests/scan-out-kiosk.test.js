@@ -263,7 +263,7 @@ test('the session tells the tablet its name and options, and nothing secret', as
     assert.equal(r.status, 200);
     assert.deepEqual(r.body, {
         company: 'Assured Collision', location: 'Burlington', device: 'Paint room tablet',
-        require_badge: true, idle_seconds: 45, ordering: false
+        require_badge: true, idle_seconds: 45, ordering: false, scan_out: true
     });
     assert.ok(!JSON.stringify(r.body).includes(TOKEN));
 });

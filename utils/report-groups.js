@@ -56,7 +56,15 @@ const PPG_BRAND = /^\s*(ppg|omni|one[\s-]?choice|deltron|shop[\s-]?line|enviroba
 const PPG_WORD = /\bppg\b/i;
 
 // General, non-paint items. Checked against the item's name and category.
-const GENERAL_CATEGORIES = new Set(['masks/suits', 'equip/filter/booth', 'pps/cans']);
+// The first three are the categories used before December 2026; the rest are
+// the catalogue's current ones. Old order lines keep the category they were
+// saved with, so both sets stay.
+const GENERAL_CATEGORIES = new Set([
+    'masks/suits', 'equip/filter/booth', 'pps/cans', 'equipment',
+    'safety (masks, suits & gloves)', 'booth & air filters', 'shop equipment', 'paint cups & mixing',
+    'air supply, hoses & fittings', 'spray guns & parts', 'tools & welding',
+    'masking - paper, film & tack', 'masking - tape', 'shop supplies & misc'
+]);
 const GENERAL_TERMS = new RegExp('\\b(' + [
     'paint suits?', 'suits?', 'coveralls?', 'hats?', 'caps', 'gloves?', 'respirators?', 'aprons?',
     'masking', 'masks?', 'paper', 'tape', 'crash wrap',

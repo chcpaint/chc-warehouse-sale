@@ -2768,6 +2768,7 @@
                         <th class="text-left px-3 py-2 text-xs font-semibold text-gray-500 uppercase">Location</th>
                         <th class="text-left px-3 py-2 text-xs font-semibold text-gray-500 uppercase">Role</th>
                         <th class="text-left px-3 py-2 text-xs font-semibold text-gray-500 uppercase">Status</th>
+                        <th class="text-left px-3 py-2 text-xs font-semibold text-gray-500 uppercase" title="Can use the Manage screen in their store (super admins set this; the company also needs the Manage screen module on)">Manage</th>
                         <th class="text-left px-3 py-2 text-xs font-semibold text-gray-500 uppercase">Actions</th>
                     </tr></thead>
                     <tbody id="company-users-tbody"></tbody>
@@ -11124,10 +11125,22 @@
                     <td class="px-3 py-2 text-gray-500">${esc(u.location_name || 'Any')}</td>
                     <td class="px-3 py-2"><span class="px-2 py-0.5 rounded text-xs font-semibold ${u.role === 'owner' ? 'bg-purple-100 text-purple-800' : 'bg-blue-100 text-blue-800'}">${u.role}</span></td>
                     <td class="px-3 py-2"><span class="px-2 py-0.5 rounded text-xs font-semibold ${STATUS_BADGE[u.status] || ''}">${u.status}</span></td>
+                    <td class="px-3 py-2">${(admin.user && admin.user.role === 'super_admin')
+                        ? `<button onclick="setCompanyUserManage('${u.id}', ${!u.can_manage})" class="${u.can_manage ? 'text-green-600' : 'text-gray-300'} text-xl" aria-pressed="${!!u.can_manage}" title="${u.can_manage ? 'Can use the Manage screen. Click to remove.' : 'Click to let this person use the Manage screen.'}"><i class="fas fa-toggle-${u.can_manage ? 'on' : 'off'}"></i></button>`
+                        : (u.can_manage ? '<span class="px-2 py-0.5 rounded text-xs font-semibold bg-green-100 text-green-800">Manager</span>' : '')}</td>
                     <td class="px-3 py-2 text-gray-400 space-x-3">${actions.join('')}</td>
                 </tr>`;
-            }).join('') || '<tr><td colspan="6" class="px-3 py-6 text-center text-gray-400">No users yet — invite the owner first.</td></tr>';
+            }).join('') || '<tr><td colspan="7" class="px-3 py-6 text-center text-gray-400">No users yet — invite the owner first.</td></tr>';
         } catch (err) { console.error('Company users load failed:', err); }
+    }
+
+    // Who may use the customer's Manage screen. Super admins only (the server checks too).
+    async function setCompanyUserManage(id, canManage) {
+        try {
+            const resp = await adminFetch(`/companies/${cuCompanyId}/users/${id}/manage`, { method: 'PUT', body: JSON.stringify({ can_manage: canManage }) });
+            const d = await resp.json();
+            if (resp.ok) { adminToast('Updated \u2014 ' + (d.message || 'saved')); loadCompanyUsers(); } else alert(d.error || 'Failed.');
+        } catch (err) { alert('Failed to change that.'); }
     }
 
     async function createCompanyUser(e) {

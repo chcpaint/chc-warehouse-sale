@@ -205,8 +205,8 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="#0f2f6b" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 16c.5-1.6 1.7-2.4 3-2.4s2.5.8 3 2.4"/><path d="M15 10h3M15 13h3"/>
       </svg>
-      <h1>Scan your ID badge</h1>
-      <p>Hold your badge under the scanner to start. Then scan each item you are taking.</p>
+      <h1 id="idle-h">Scan your ID badge</h1>
+      <p id="idle-p">Hold your badge under the scanner to start. Then scan each item you are taking.</p>
     </div>
   </section>
 
@@ -500,7 +500,10 @@
   function resetToStart() {
     badge = null; items = []; sessionId = null; busy = false;
     clearNotice();
-    if (cfg.require_badge) show('idle');
+    // An order-only tablet (scanning out switched off by a manager) waits on the order bar.
+    $('idle-h').textContent = cfg.scan_out === false ? 'This tablet is for ordering' : 'Scan your ID badge';
+    $('idle-p').textContent = cfg.scan_out === false ? 'Tap Place Stock Order below to order stock for this shop.' : 'Hold your badge under the scanner to start. Then scan each item you are taking.';
+    if (cfg.require_badge || cfg.scan_out === false) show('idle');
     else beginSession(null);
   }
 
@@ -547,6 +550,10 @@
     touch(); clearNotice();
     if (state === 'order') { orderScan(code); return; }
     if (state === 'pass') return;
+    if (cfg.scan_out === false) {
+      beep('bad');
+      return notify('err', ordering ? 'Scanning out is switched off on this tablet. Tap Place Stock Order to order.' : 'Scanning out is switched off on this tablet. Ask your manager.', 6000);
+    }
 
     busy = true;
     api('/resolve?code=' + encodeURIComponent(code) + (badge && badge.code ? '&badge=' + encodeURIComponent(badge.code) : '')).then(function (r) {
@@ -1155,8 +1162,9 @@
       if (r.status !== 200) {
         return fatal('This kiosk can’t be used', (r.data && r.data.error) || 'Ask your manager for a new link.');
       }
-      cfg = { require_badge: r.data.require_badge !== false, idle_seconds: Number(r.data.idle_seconds) || 60 };
+      cfg = { require_badge: r.data.require_badge !== false, idle_seconds: Number(r.data.idle_seconds) || 60, scan_out: r.data.scan_out !== false };
       ordering = r.data.ordering === true;
+      if (!cfg.scan_out && !ordering) return fatal('This tablet is paused', 'Your manager has switched scanning out and ordering off on this tablet. Reload this page once it is back on.');
       $('hdr-co').textContent = r.data.company;
       $('hdr-loc').textContent = r.data.location;
       document.title = 'Scan-out — ' + r.data.location;
@@ -1171,6 +1179,9 @@
             var nr = s.data.require_badge !== false;
             cfg.idle_seconds = Number(s.data.idle_seconds) || 60;
             ordering = s.data.ordering === true; updateOrderBar();
+            var ns = s.data.scan_out !== false;
+            if (ns !== cfg.scan_out) { cfg.scan_out = ns; resetToStart(); }
+            if (!cfg.scan_out && !ordering) return fatal('This tablet is paused', 'Your manager has switched scanning out and ordering off on this tablet. Reload this page once it is back on.');
             // A tablet moved to another location or company shows it without a reload.
             $('hdr-co').textContent = s.data.company;
             $('hdr-loc').textContent = s.data.location;

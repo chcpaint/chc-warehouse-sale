@@ -33,7 +33,38 @@ const {
 } = require('../utils/scan-out');
 
 const router = express.Router({ mergeParams: true });
-router.use(requireCompanyAccess);
+
+/**
+ * Two doors, like the shelf labels (routes/inventory-labels.js): CHC's console
+ * (company id in the URL, requireCompanyAccess) and a customer manager's Manage
+ * screen (routes/shop-admin-store.js), which has already checked the person and
+ * sets req.kioskCompanyId from their session -- never from anything a client
+ * sends. A manager tied to one shop also gets req.kioskLocationId and sees and
+ * changes that shop's tablets only.
+ *
+ * From the store, the company-wide kiosk options (ask for a badge, idle time,
+ * kiosk ordering on or off) stay CHC's.
+ */
+function companyIdOf(req) { return req.kioskCompanyId || req.params.companyId; }
+
+router.use((req, res, next) => (req.kioskCompanyId ? next() : requireCompanyAccess(req, res, next)));
+
+router.use((req, res, next) => {
+    if (req.kioskCompanyId && req.method === 'PUT' && (req.path === '/settings' || req.path === '/ordering')) {
+        return res.status(403).json({ error: 'CHC sets that for your account. Ask your CHC rep.' });
+    }
+    next();
+});
+
+// A manager tied to one shop: only that shop's tablets.
+router.param('deviceId', async (req, res, next, deviceId) => {
+    if (!req.kioskLocationId) return next();
+    if (!isValidUUID(deviceId)) return res.status(400).json({ error: 'Invalid tablet.' });
+    const { data } = await supabaseAdmin.from('kiosk_devices').select('location_id')
+        .eq('id', deviceId).eq('company_id', companyIdOf(req)).maybeSingle();
+    if (!data || data.location_id !== req.kioskLocationId) return res.status(404).json({ error: 'Tablet not found.' });
+    next();
+});
 
 const MAX_BADGES = 1000;
 const MAX_BULK = 200;
@@ -43,11 +74,14 @@ function text(v, max = 120) {
     return stripHtml(String(v === undefined || v === null ? '' : v)).replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
-async function logAction(adminId, action, entityType, entityId, details, ip) {
+async function logAction(req, action, entityType, entityId, details, ip) {
     try {
+        const store = !!req.kioskCompanyId;
         await supabaseAdmin.from('audit_log').insert({
-            admin_id: adminId, action, entity_type: entityType,
-            entity_id: entityId, details, ip_address: ip
+            admin_id: store ? null : (req.admin ? req.admin.id : null), action, entity_type: entityType,
+            entity_id: entityId,
+            details: store ? { ...(details || {}), by: req.kioskActor || null, by_user_id: req.kioskActorId || null, via: 'store' } : details,
+            ip_address: ip
         });
     } catch (err) {
         console.error('Audit log write failed:', err);
@@ -87,15 +121,16 @@ function badgeOut(b) {
 // ============================================================
 router.get('/', async (req, res) => {
     try {
-        const companyId = req.params.companyId;
+        const companyId = companyIdOf(req);
         const company = await loadCompany(companyId);
         if (!company) return res.status(404).json({ error: 'Company not found.' });
 
         const [{ data: locations }, { data: devices }, { data: badges }, access] = await Promise.all([
             supabaseAdmin.from('company_locations').select('id, name, city, is_active')
                 .eq('company_id', companyId).eq('is_active', true).order('name'),
+            // '*' so the per-tablet switches (migration 078) are read when they exist.
             supabaseAdmin.from('kiosk_devices')
-                .select('id, name, location_id, is_active, last_seen_at, created_at, revoked_at, token_hint')
+                .select('*')
                 .eq('company_id', companyId).order('created_at', { ascending: false }),
             supabaseAdmin.from('kiosk_badges')
                 .select('id, name, trade, badge_code, is_active')
@@ -104,6 +139,8 @@ router.get('/', async (req, res) => {
         ]);
 
         const locName = Object.fromEntries((locations || []).map(l => [l.id, l.name]));
+        const onlyLoc = req.kioskLocationId || null;
+        const inScope = d => !onlyLoc || d.location_id === onlyLoc;
 
         res.json({
             company: { id: company.id, name: company.name },
@@ -112,14 +149,16 @@ router.get('/', async (req, res) => {
             options: scanOutOptions(company.settings),
             ordering: orderingOut(company.settings, access),
             trades: TRADES,
-            locations: locations || [],
-            devices: (devices || []).map(d => ({
+            locations: (locations || []).filter(l => !onlyLoc || l.id === onlyLoc),
+            devices: (devices || []).filter(inScope).map(d => ({
                 id: d.id, name: d.name, location_id: d.location_id,
                 location_name: locName[d.location_id] || null,
                 is_active: d.is_active !== false,
                 last_seen_at: d.last_seen_at || null,
                 created_at: d.created_at,
-                token_hint: d.token_hint || null
+                token_hint: d.token_hint || null,
+                allow_scan: d.allow_scan !== false,
+                allow_order: d.allow_order !== false
             })),
             badges: (badges || []).map(badgeOut)
         });
@@ -134,7 +173,7 @@ router.get('/', async (req, res) => {
 // ============================================================
 router.put('/settings', async (req, res) => {
     try {
-        const company = await loadCompany(req.params.companyId);
+        const company = await loadCompany(companyIdOf(req));
         if (!company) return res.status(404).json({ error: 'Company not found.' });
 
         const patch = {};
@@ -163,7 +202,7 @@ router.put('/settings', async (req, res) => {
             .eq('id', company.id);
         if (error) throw error;
 
-        await logAction(req.admin.id, 'scan_out_settings', 'company', company.id, patch, req.ip);
+        await logAction(req, 'scan_out_settings', 'company', company.id, patch, req.ip);
 
         const options = scanOutOptions(settings);
         res.json({
@@ -218,7 +257,7 @@ function orderingOut(settings, access) {
 
 router.put('/ordering', async (req, res) => {
     try {
-        const company = await loadCompany(req.params.companyId);
+        const company = await loadCompany(companyIdOf(req));
         if (!company) return res.status(404).json({ error: 'Company not found.' });
 
         const patch = {};
@@ -244,7 +283,7 @@ router.put('/ordering', async (req, res) => {
             .from('companies').update({ settings, updated_at: new Date().toISOString() }).eq('id', company.id);
         if (error) throw error;
 
-        await logAction(req.admin.id, 'scan_out_ordering_settings', 'company', company.id, patch, req.ip);
+        await logAction(req, 'scan_out_ordering_settings', 'company', company.id, patch, req.ip);
 
         const ordering = orderingOut(settings, await orderAccessRow(company.id));
         res.json({
@@ -261,7 +300,7 @@ router.put('/ordering', async (req, res) => {
 
 router.put('/order-passcode', async (req, res) => {
     try {
-        const companyId = req.params.companyId;
+        const companyId = companyIdOf(req);
         const company = await loadCompany(companyId);
         if (!company) return res.status(404).json({ error: 'Company not found.' });
 
@@ -273,7 +312,7 @@ router.put('/order-passcode', async (req, res) => {
             company_id: companyId,
             passcode_hash: await hashPasscode(passcode),
             changed_at: new Date().toISOString(),
-            changed_by: `CHC console`
+            changed_by: req.kioskCompanyId ? `${req.kioskActor || 'Manager'} (store)` : `CHC console`
         }, { onConflict: 'company_id' });
         if (error) throw error;
 
@@ -282,7 +321,7 @@ router.put('/order-passcode', async (req, res) => {
             .update({ order_fail_count: 0, order_locked_until: null }).eq('company_id', companyId);
 
         // The passcode itself is never logged.
-        await logAction(req.admin.id, 'kiosk_order_passcode_set', 'company', companyId, {}, req.ip);
+        await logAction(req, 'kiosk_order_passcode_set', 'company', companyId, {}, req.ip);
 
         res.json({
             message: 'Updated \u2014 the order passcode was saved. Give it only to the people who place orders.',
@@ -296,10 +335,10 @@ router.put('/order-passcode', async (req, res) => {
 
 router.delete('/order-passcode', async (req, res) => {
     try {
-        const companyId = req.params.companyId;
+        const companyId = companyIdOf(req);
         const { error } = await supabaseAdmin.from('kiosk_order_access').delete().eq('company_id', companyId);
         if (error) throw error;
-        await logAction(req.admin.id, 'kiosk_order_passcode_removed', 'company', companyId, {}, req.ip);
+        await logAction(req, 'kiosk_order_passcode_removed', 'company', companyId, {}, req.ip);
         res.json({ message: 'Updated \u2014 the passcode was removed, so tablets can no longer place orders.' });
     } catch (err) {
         console.error('Kiosk order passcode remove error:', err);
@@ -314,7 +353,7 @@ router.delete('/order-passcode', async (req, res) => {
 /** Create a tablet. The link is returned ONCE; only its hash is kept. */
 router.post('/devices', async (req, res) => {
     try {
-        const companyId = req.params.companyId;
+        const companyId = companyIdOf(req);
         const company = await loadCompany(companyId);
         if (!company) return res.status(404).json({ error: 'Company not found.' });
         if (!moduleEnabled(company.settings, 'scan_out')) {
@@ -324,7 +363,7 @@ router.post('/devices', async (req, res) => {
         const name = text(req.body?.name, 60);
         if (!name) return res.status(400).json({ error: 'Give the tablet a name, for example "Paint room tablet".' });
 
-        const locationId = req.body?.location_id;
+        const locationId = req.kioskLocationId || req.body?.location_id;
         if (!isValidUUID(locationId)) return res.status(400).json({ error: 'Choose which location this tablet is in.' });
         const { data: location } = await supabaseAdmin
             .from('company_locations').select('id, name')
@@ -347,7 +386,7 @@ router.post('/devices', async (req, res) => {
             .single();
         if (error) throw error;
 
-        await logAction(req.admin.id, 'kiosk_device_created', 'kiosk_device', device.id,
+        await logAction(req, 'kiosk_device_created', 'kiosk_device', device.id,
             { name, location: location.name }, req.ip);
 
         res.status(201).json({
@@ -365,7 +404,8 @@ router.post('/devices', async (req, res) => {
 /** A new link for a tablet. The old link stops working immediately. */
 router.post('/devices/:deviceId/regenerate', async (req, res) => {
     try {
-        const { companyId, deviceId } = req.params;
+        const { deviceId } = req.params;
+        const companyId = companyIdOf(req);
         if (!isValidUUID(deviceId)) return res.status(400).json({ error: 'Invalid tablet.' });
 
         const { data: device } = await supabaseAdmin
@@ -380,7 +420,7 @@ router.post('/devices/:deviceId/regenerate', async (req, res) => {
             .eq('id', deviceId).eq('company_id', companyId);
         if (error) throw error;
 
-        await logAction(req.admin.id, 'kiosk_device_relinked', 'kiosk_device', deviceId, { name: device.name }, req.ip);
+        await logAction(req, 'kiosk_device_relinked', 'kiosk_device', deviceId, { name: device.name }, req.ip);
 
         res.json({
             message: `Updated — ${device.name} has a new link. The old one no longer works.`,
@@ -396,7 +436,8 @@ router.post('/devices/:deviceId/regenerate', async (req, res) => {
 /** Rename or move a tablet. The link is unchanged. */
 router.put('/devices/:deviceId', async (req, res) => {
     try {
-        const { companyId, deviceId } = req.params;
+        const { deviceId } = req.params;
+        const companyId = companyIdOf(req);
         if (!isValidUUID(deviceId)) return res.status(400).json({ error: 'Invalid tablet.' });
 
         const patch = {};
@@ -405,8 +446,14 @@ router.put('/devices/:deviceId', async (req, res) => {
             if (!name) return res.status(400).json({ error: 'The tablet needs a name.' });
             patch.name = name;
         }
+        for (const f of ['allow_scan', 'allow_order']) {
+            if (req.body?.[f] === undefined) continue;
+            if (typeof req.body[f] !== 'boolean') return res.status(400).json({ error: `${f} must be true or false.` });
+            patch[f] = req.body[f];
+        }
         if (req.body?.location_id !== undefined) {
             if (!isValidUUID(req.body.location_id)) return res.status(400).json({ error: 'Choose a valid location.' });
+            if (req.kioskLocationId && req.body.location_id !== req.kioskLocationId) return res.status(403).json({ error: 'You manage one shop, so its tablets stay there.' });
             const { data: location } = await supabaseAdmin
                 .from('company_locations').select('id')
                 .eq('id', req.body.location_id).eq('company_id', companyId).eq('is_active', true).maybeSingle();
@@ -418,11 +465,16 @@ router.put('/devices/:deviceId', async (req, res) => {
         const { data, error } = await supabaseAdmin
             .from('kiosk_devices').update(patch)
             .eq('id', deviceId).eq('company_id', companyId).select('id').maybeSingle();
-        if (error) throw error;
+        if (error) {
+            if (/allow_(scan|order)/.test(error.message || '')) return res.status(400).json({ error: 'Those switches need migration 078. Ask CHC.' });
+            throw error;
+        }
         if (!data) return res.status(404).json({ error: 'Tablet not found.' });
 
-        await logAction(req.admin.id, 'kiosk_device_updated', 'kiosk_device', deviceId, patch, req.ip);
-        res.json({ message: 'Updated — the tablet was saved.' });
+        await logAction(req, 'kiosk_device_updated', 'kiosk_device', deviceId, patch, req.ip);
+        res.json({ message: patch.allow_scan === false ? 'Updated — scanning out is off on this tablet.'
+            : patch.allow_order === false ? 'Updated — ordering is off on this tablet.'
+            : 'Updated — the tablet was saved.' });
     } catch (err) {
         console.error('Kiosk device update error:', err);
         res.status(500).json({ error: 'Failed to save the tablet.' });
@@ -432,7 +484,8 @@ router.put('/devices/:deviceId', async (req, res) => {
 /** Turn a tablet off. Its link stops working at once; history is kept. */
 router.delete('/devices/:deviceId', async (req, res) => {
     try {
-        const { companyId, deviceId } = req.params;
+        const { deviceId } = req.params;
+        const companyId = companyIdOf(req);
         if (!isValidUUID(deviceId)) return res.status(400).json({ error: 'Invalid tablet.' });
 
         const { data, error } = await supabaseAdmin
@@ -443,7 +496,7 @@ router.delete('/devices/:deviceId', async (req, res) => {
         if (error) throw error;
         if (!data) return res.status(404).json({ error: 'Tablet not found.' });
 
-        await logAction(req.admin.id, 'kiosk_device_revoked', 'kiosk_device', deviceId, { name: data.name }, req.ip);
+        await logAction(req, 'kiosk_device_revoked', 'kiosk_device', deviceId, { name: data.name }, req.ip);
         res.json({ message: `Updated — ${data.name} is switched off and its link no longer works.` });
     } catch (err) {
         console.error('Kiosk device revoke error:', err);
@@ -458,7 +511,7 @@ router.delete('/devices/:deviceId', async (req, res) => {
 /** Add one person. */
 router.post('/badges', async (req, res) => {
     try {
-        const companyId = req.params.companyId;
+        const companyId = companyIdOf(req);
         const name = text(req.body?.name, 80);
         if (!name) return res.status(400).json({ error: 'Enter the person’s name.' });
 
@@ -473,7 +526,7 @@ router.post('/badges', async (req, res) => {
             .single();
         if (error) throw error;
 
-        await logAction(req.admin.id, 'kiosk_badge_created', 'kiosk_badge', data.id, { name }, req.ip);
+        await logAction(req, 'kiosk_badge_created', 'kiosk_badge', data.id, { name }, req.ip);
         res.status(201).json({ message: `Updated — ${name} added.`, badge: badgeOut(data) });
     } catch (err) {
         console.error('Kiosk badge create error:', err);
@@ -484,7 +537,7 @@ router.post('/badges', async (req, res) => {
 /** Add many people from a pasted list, one per line, optionally "Name, trade". */
 router.post('/badges/bulk', async (req, res) => {
     try {
-        const companyId = req.params.companyId;
+        const companyId = companyIdOf(req);
         const lines = (Array.isArray(req.body?.names) ? req.body.names : String(req.body?.names || '').split(/\r?\n/))
             .map(l => String(l || '').trim()).filter(Boolean);
         if (!lines.length) return res.status(400).json({ error: 'Paste at least one name.' });
@@ -508,7 +561,7 @@ router.post('/badges/bulk', async (req, res) => {
             added.push(badgeOut(data));
         }
 
-        await logAction(req.admin.id, 'kiosk_badges_bulk_created', 'company', companyId, { count: added.length }, req.ip);
+        await logAction(req, 'kiosk_badges_bulk_created', 'company', companyId, { count: added.length }, req.ip);
         res.status(201).json({ message: `Updated — ${added.length} ${added.length === 1 ? 'person' : 'people'} added.`, badges: added });
     } catch (err) {
         console.error('Kiosk badge bulk error:', err);
@@ -519,7 +572,8 @@ router.post('/badges/bulk', async (req, res) => {
 /** Rename, change trade, or turn a badge off/on. */
 router.put('/badges/:badgeId', async (req, res) => {
     try {
-        const { companyId, badgeId } = req.params;
+        const { badgeId } = req.params;
+        const companyId = companyIdOf(req);
         if (!isValidUUID(badgeId)) return res.status(400).json({ error: 'Invalid badge.' });
 
         const patch = { updated_at: new Date().toISOString() };
@@ -542,7 +596,7 @@ router.put('/badges/:badgeId', async (req, res) => {
         if (error) throw error;
         if (!data) return res.status(404).json({ error: 'Badge not found.' });
 
-        await logAction(req.admin.id, 'kiosk_badge_updated', 'kiosk_badge', badgeId, patch, req.ip);
+        await logAction(req, 'kiosk_badge_updated', 'kiosk_badge', badgeId, patch, req.ip);
         res.json({ message: 'Updated — the badge was saved.', badge: badgeOut(data) });
     } catch (err) {
         console.error('Kiosk badge update error:', err);
@@ -553,7 +607,8 @@ router.put('/badges/:badgeId', async (req, res) => {
 /** A lost badge: new code, the old card stops working at once. */
 router.post('/badges/:badgeId/reissue', async (req, res) => {
     try {
-        const { companyId, badgeId } = req.params;
+        const { badgeId } = req.params;
+        const companyId = companyIdOf(req);
         if (!isValidUUID(badgeId)) return res.status(400).json({ error: 'Invalid badge.' });
 
         const { data, error } = await supabaseAdmin
@@ -564,7 +619,7 @@ router.post('/badges/:badgeId/reissue', async (req, res) => {
         if (error) throw error;
         if (!data) return res.status(404).json({ error: 'Badge not found.' });
 
-        await logAction(req.admin.id, 'kiosk_badge_reissued', 'kiosk_badge', badgeId, { name: data.name }, req.ip);
+        await logAction(req, 'kiosk_badge_reissued', 'kiosk_badge', badgeId, { name: data.name }, req.ip);
         res.json({ message: `Updated — ${data.name} has a new badge. The old card no longer works.`, badge: badgeOut(data) });
     } catch (err) {
         console.error('Kiosk badge reissue error:', err);
@@ -578,7 +633,8 @@ router.post('/badges/:badgeId/reissue', async (req, res) => {
  */
 router.delete('/badges/:badgeId', async (req, res) => {
     try {
-        const { companyId, badgeId } = req.params;
+        const { badgeId } = req.params;
+        const companyId = companyIdOf(req);
         if (!isValidUUID(badgeId)) return res.status(400).json({ error: 'Invalid badge.' });
 
         const { data, error } = await supabaseAdmin
@@ -589,7 +645,7 @@ router.delete('/badges/:badgeId', async (req, res) => {
         if (error) throw error;
         if (!data) return res.status(404).json({ error: 'Badge not found.' });
 
-        await logAction(req.admin.id, 'kiosk_badge_deactivated', 'kiosk_badge', badgeId, { name: data.name }, req.ip);
+        await logAction(req, 'kiosk_badge_deactivated', 'kiosk_badge', badgeId, { name: data.name }, req.ip);
         res.json({ message: `Updated — ${data.name}’s badge is switched off.` });
     } catch (err) {
         console.error('Kiosk badge deactivate error:', err);
@@ -605,7 +661,7 @@ router.delete('/badges/:badgeId', async (req, res) => {
 // ============================================================
 router.get('/badges/sheet', async (req, res) => {
     try {
-        const companyId = req.params.companyId;
+        const companyId = companyIdOf(req);
         const company = await loadCompany(companyId);
         if (!company) return res.status(404).send('Company not found.');
 
@@ -650,7 +706,7 @@ router.get('/badges/sheet', async (req, res) => {
 // ============================================================
 router.get('/activity', async (req, res) => {
     try {
-        const companyId = req.params.companyId;
+        const companyId = companyIdOf(req);
         const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
 
         const { data: rows, error } = await supabaseAdmin
