@@ -902,7 +902,11 @@ async function handleInvoiceUpload(req, res, { followup }) {
             const { to: recipients, replyTo, customerTo, staffTo } = await resolveOrderRecipients(order, { step: 'invoice_ready' });
             if (recipients.length) {
                 const { data: company } = await supabaseAdmin.from('companies').select('name, slug, email_config').eq('id', companyId).single();
-                const retrieveUrl = `${process.env.APP_URL || ''}/store/${company?.slug || ''}`;
+                // Always a full web address: with APP_URL unset this used to be just
+                // "/store/<slug>", which Outlook tries to open as a file on the PC
+                // ("The system cannot find the file specified", Leons, Dec 2026).
+                const siteBase = (process.env.APP_URL || process.env.PUBLIC_URL || 'https://chcsale.com').replace(/\/$/, '');
+                const retrieveUrl = `${siteBase}/store/${company?.slug || ''}`;
                 const base = {
                     replyTo,
                     order: { order_number: order.order_number, id: order.id },

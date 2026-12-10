@@ -504,6 +504,24 @@ test('off (the default): one notice to everyone, no file attached', async () => 
     assert.doesNotMatch(r.body.message, /attached/);
 });
 
+test('the invoice email’s "Go to your store" button is always a full web address (Outlook opened "/store/..." as a file)', async () => {
+    const saved = { APP_URL: process.env.APP_URL, PUBLIC_URL: process.env.PUBLIC_URL };
+    delete process.env.APP_URL; delete process.env.PUBLIC_URL;
+    try {
+        reset();
+        await upload('invoice', 'INV-501.pdf').send();
+        await new Promise(res => setImmediate(res));
+        assert.equal(sentEmails.invoice[0].retrieveUrl, 'https://chcsale.com/store/assured');
+        process.env.APP_URL = 'https://portal.example.com/';
+        reset();
+        await upload('invoice', 'INV-502.pdf').send();
+        await new Promise(res => setImmediate(res));
+        assert.equal(sentEmails.invoice[0].retrieveUrl, 'https://portal.example.com/store/assured');
+    } finally {
+        for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+});
+
 test('on: the customer’s side gets the file, CHC branch staff get the notice only, nobody twice', async () => {
     reset();
     fake.db.companies[0].email_config = { attach_invoice: true, manager_emails: ['markham@chc.example'] };
