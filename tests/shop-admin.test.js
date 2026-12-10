@@ -340,3 +340,16 @@ test('the store screen and the kiosk page carry the Manage pieces', () => {
     const mig = fs.readFileSync(path.join(ROOT, 'migrations/078_shop_admin.sql'), 'utf8');
     for (const col of ['can_manage', 'allow_scan', 'allow_order']) assert.ok(mig.includes(col));
 });
+
+test('both ways in: when individual logins are on but not required, the store opens on the shared code with a link for owners and managers', () => {
+    const fs = require('node:fs');
+    const store = fs.readFileSync(path.join(ROOT, 'public/store.html'), 'utf8');
+    const fn = store.slice(store.indexOf('function configureLoginMode'), store.indexOf('function showUserLogin'));
+    const both = fn.slice(fn.indexOf("cfg.require_individual_login === false"), fn.indexOf('} else if (cfg && cfg.enabled)'));
+    assert.ok(both.includes("codeForm.classList.remove('hidden')"), 'shared code form shown first');
+    assert.ok(both.includes("userForm.classList.add('hidden')"));
+    assert.ok(both.includes("'switch-to-user'"));
+    assert.ok(store.includes('Owner or manager? Sign in with your own account'));
+    // A company that tracks who orders still signs in as individuals only.
+    assert.ok(store.includes('loginCfg.enabled = true; loginCfg.require_individual_login = true;'));
+});

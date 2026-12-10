@@ -145,7 +145,7 @@
                     <i id="login-spinner" class="fas fa-spinner fa-spin ml-2 hidden"></i>
                 </button>
                 <button type="button" id="switch-to-user" onclick="showUserLogin()" class="hidden w-full text-sm text-blue-600 hover:text-blue-800">
-                    Sign in with your own account instead
+                    Owner or manager? Sign in with your own account
                 </button>
             </form>
 
@@ -1160,15 +1160,18 @@
         const codeForm = document.getElementById('login-form');
         const userForm = document.getElementById('user-login-form');
         const sub = document.querySelector('#login-company-name + p');
-        if (cfg && cfg.enabled) {
+        if (cfg && cfg.enabled && cfg.require_individual_login === false) {
+            // Both ways in (e.g. Supreme): staff use the shared access code, so
+            // it comes first; owners and managers tap through to their own login.
+            document.getElementById('switch-to-user').classList.remove('hidden');
+            document.getElementById('switch-to-code').classList.remove('hidden');
+            userForm.classList.add('hidden');
+            codeForm.classList.remove('hidden');
+        } else if (cfg && cfg.enabled) {
             document.getElementById('switch-to-user').classList.remove('hidden');
             codeForm.classList.add('hidden');
             userForm.classList.remove('hidden');
-            if (cfg.require_individual_login === false) {
-                document.getElementById('switch-to-code').classList.remove('hidden');
-            } else {
-                document.getElementById('switch-to-code').classList.add('hidden');
-            }
+            document.getElementById('switch-to-code').classList.add('hidden');
             if (sub) sub.textContent = 'Sign in with your account to continue';
         } else {
             userForm.classList.add('hidden');
