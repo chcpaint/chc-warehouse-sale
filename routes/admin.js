@@ -2090,11 +2090,15 @@ router.get('/orders', async (req, res) => {
 
         if (status) query = query.eq('status', status);
         if (location_id) query = query.eq('location_id', location_id);
-        if (from_date) query = query.gte('created_at', from_date);
-        if (to_date) query = query.lte('created_at', to_date);
+        // The date filter sends ISO timestamps; anything that is not a date is ignored.
+        const when = v => (v && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+        if (when(from_date)) query = query.gte('created_at', when(from_date));
+        if (when(to_date)) query = query.lte('created_at', when(to_date));
 
-        const offset = (parseInt(page) - 1) * parseInt(limit);
-        query = query.range(offset, offset + parseInt(limit) - 1);
+        // Up to 1,000 at a time (a date range asks for more than the latest 50).
+        const pageSize = Math.min(1000, Math.max(1, parseInt(limit) || 50));
+        const offset = (Math.max(1, parseInt(page) || 1) - 1) * pageSize;
+        query = query.range(offset, offset + pageSize - 1);
 
         const { data, error, count } = await query;
         if (error) throw error;
@@ -2137,7 +2141,7 @@ router.get('/orders', async (req, res) => {
             status_label: labelFor(o.status, o.is_partial_shipment, distributorSettings)
         }));
 
-        res.json({ orders, total: count, page: parseInt(page), limit: parseInt(limit) });
+        res.json({ orders, total: count, page: Math.max(1, parseInt(page) || 1), limit: pageSize });
 
     } catch (err) {
         console.error('Admin orders error:', err);

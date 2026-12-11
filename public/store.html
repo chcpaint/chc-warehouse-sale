@@ -575,12 +575,25 @@
                         <i class="fas fa-sliders mr-1"></i>Ordering rules
                     </button>
                 </div>
+                <!-- Date filter (/date-filter.js). "All dates" shows the latest 50, as before. -->
+                <div class="flex flex-wrap items-center gap-2 mb-4">
+                    <label for="orders-date" class="text-sm text-gray-600"><i class="fas fa-calendar-days mr-1"></i>Dates</label>
+                    <select id="orders-date" onchange="onOrdersDateChange()" class="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white">
+                        <option value="">All dates</option>
+                    </select>
+                    <span id="orders-date-custom" class="hidden items-center gap-2 text-sm">
+                        <input type="date" id="orders-from" onchange="loadOrders()" aria-label="From date" class="px-2 py-2 border border-gray-300 rounded-lg text-sm bg-white">
+                        <span class="text-gray-400">to</span>
+                        <input type="date" id="orders-to" onchange="loadOrders()" aria-label="To date" class="px-2 py-2 border border-gray-300 rounded-lg text-sm bg-white">
+                    </span>
+                    <span id="orders-date-count" class="text-sm text-gray-500"></span>
+                </div>
                 <!-- Orders waiting for a manager's approval (not yet sent to the branch). -->
                 <div id="orules-waiting"></div>
                 <div id="orders-list" class="space-y-3"></div>
                 <div id="no-orders" class="hidden text-center py-12 text-gray-400">
                     <i class="fas fa-receipt text-4xl mb-3"></i>
-                    <p class="text-lg">No orders yet.</p>
+                    <p class="text-lg" id="no-orders-text">No orders yet.</p>
                 </div>
             </section>
             <!-- ============ REPORTS TAB ============ -->
@@ -889,6 +902,7 @@
     </div>
 
     <script src="/people-activity.js"></script>
+    <script src="/date-filter.js"></script>
     <script>
     // ============================================================
     // STATE
@@ -3807,17 +3821,45 @@
         } catch (err) { alert('Failed to download invoice.'); }
     }
 
+    // The Order History date drop-down: fill it once, show the date boxes for "Custom dates".
+    function onOrdersDateChange() {
+        const preset = document.getElementById('orders-date').value;
+        const custom = document.getElementById('orders-date-custom');
+        custom.classList.toggle('hidden', preset !== 'custom');
+        custom.classList.toggle('inline-flex', preset === 'custom');
+        if (preset === 'custom') {
+            const f = document.getElementById('orders-from'), t = document.getElementById('orders-to');
+            if (!f.value && !t.value) { const d = new Date(); t.value = d.toLocaleDateString('en-CA'); d.setDate(d.getDate() - 30); f.value = d.toLocaleDateString('en-CA'); }
+        }
+        loadOrders();
+    }
+
     async function loadOrders() {
         const list = document.getElementById('orders-list');
+        const dateSel = document.getElementById('orders-date');
+        if (dateSel && window.DateFilter && dateSel.options.length < 2) dateSel.innerHTML = window.DateFilter.optionsHtml(dateSel.value);
         const noOrders = document.getElementById('no-orders');
         // Orders waiting for a manager sit above the history; they are not orders yet.
         if (window.ORules) { ORules.renderWaiting(); ORules.load(); }
 
         list.innerHTML = '<div class="text-center py-8"><i class="fas fa-spinner fa-spin text-2xl text-gray-400"></i></div>';
 
+        // Date drop-down (/date-filter.js): a range shows every order in it, up to 500.
+        const datePreset = (document.getElementById('orders-date') || {}).value || '';
+        const range = window.DateFilter ? window.DateFilter.range(datePreset,
+            (document.getElementById('orders-from') || {}).value, (document.getElementById('orders-to') || {}).value) : { from: null, to: null };
+        const qs = new URLSearchParams();
+        if (range.from) qs.set('from', range.from);
+        if (range.to) qs.set('to', range.to);
+        const countEl = document.getElementById('orders-date-count');
+
         try {
-            const resp = await apiFetch(`/store/${state.slug}/orders`);
+            const resp = await apiFetch(`/store/${state.slug}/orders${qs.toString() ? '?' + qs : ''}`);
             const data = await resp.json();
+            const n = (data.orders || []).length;
+            if (countEl) countEl.textContent = (range.from || range.to) ? `${n} order${n === 1 ? '' : 's'}${n >= 500 ? ' (the latest 500)' : ''}` : '';
+            const noText = document.getElementById('no-orders-text');
+            if (noText) noText.textContent = (range.from || range.to) ? 'No orders in these dates.' : 'No orders yet.';
 
             if (!data.orders?.length) {
                 list.innerHTML = '';

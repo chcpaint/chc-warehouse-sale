@@ -13,6 +13,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
     <script src="/people-activity.js" defer></script>
     <script src="/ordering-rules.js" defer></script>
+    <script src="/date-filter.js" defer></script>
     <script src="/item-requests.js" defer></script>
     <style>
         .sidebar-link.active { background: rgba(59, 130, 246, 0.1); color: #2563eb; border-right: 3px solid #2563eb; }
@@ -1098,6 +1099,16 @@
                                 <option value="closed">Closed</option>
                                 <option value="cancelled">Cancelled</option>
                             </select>
+                            <!-- Date: filled from /date-filter.js. "All dates" is the latest 50, as before. -->
+                            <select id="admin-order-date" onchange="onOrderDateChange()" aria-label="Order date" class="px-3 py-1 border rounded-lg text-sm bg-white">
+                                <option value="">All dates</option>
+                            </select>
+                            <span id="admin-order-date-custom" class="hidden items-center gap-1 text-sm">
+                                <input type="date" id="admin-order-from" onchange="loadAdminOrders()" aria-label="From date" class="px-2 py-1 border rounded-lg text-sm bg-white">
+                                <span class="text-gray-400">to</span>
+                                <input type="date" id="admin-order-to" onchange="loadAdminOrders()" aria-label="To date" class="px-2 py-1 border rounded-lg text-sm bg-white">
+                            </span>
+                            <span id="admin-order-count" class="text-xs text-gray-500"></span>
                             <!-- Only meaningful for one company at a time -- hidden on "All
                                  Companies". Reachable (read-only if not permitted) by everyone
                                  who can see Orders, not only full admins -- see
@@ -9570,11 +9581,25 @@
         if (companyId) params.set('company_id', companyId);
         if (status) params.set('status', status);
         if (locationId) params.set('location_id', locationId);
+        // Date drop-down (public/date-filter.js): a range shows the whole range, up to 1,000.
+        const preset = document.getElementById('admin-order-date')?.value || '';
+        const range = window.DateFilter ? window.DateFilter.range(preset,
+            document.getElementById('admin-order-from')?.value, document.getElementById('admin-order-to')?.value) : { from: null, to: null };
+        if (range.from) params.set('from_date', range.from);
+        if (range.to) params.set('to_date', range.to);
+        if (range.from || range.to) params.set('limit', '1000');
 
         try {
             const resp = await adminFetch(`/orders?${params}`);
             const data = await resp.json();
             currentAdminOrders = data.orders || [];
+            const cnt = document.getElementById('admin-order-count');
+            if (cnt) {
+                const total = Number(data.total ?? data.count ?? currentAdminOrders.length);
+                cnt.textContent = (range.from || range.to)
+                    ? (total > currentAdminOrders.length ? `Showing ${currentAdminOrders.length} of ${total} orders` : `${currentAdminOrders.length} order${currentAdminOrders.length === 1 ? '' : 's'}`)
+                    : (total > currentAdminOrders.length ? `Latest ${currentAdminOrders.length} of ${total}. Pick dates to see more.` : '');
+            }
             ensureOrderCompanyOptions(currentAdminOrders);
             renderAdminOrders();
             loadDeliveryFeeControl();
@@ -10597,6 +10622,23 @@
             adminToast(d.message || 'Saved');
         } catch (e) { alert('Could not save the amounts.'); }
     }
+
+    // The date drop-down: fill it once, show the two date boxes for "Custom dates".
+    function onOrderDateChange() {
+        const preset = document.getElementById('admin-order-date').value;
+        const custom = document.getElementById('admin-order-date-custom');
+        custom.classList.toggle('hidden', preset !== 'custom');
+        custom.classList.toggle('inline-flex', preset === 'custom');
+        if (preset === 'custom') {
+            const f = document.getElementById('admin-order-from'), t = document.getElementById('admin-order-to');
+            if (!f.value && !t.value) { const d = new Date(); t.value = d.toLocaleDateString('en-CA'); d.setDate(d.getDate() - 30); f.value = d.toLocaleDateString('en-CA'); }
+        }
+        loadAdminOrders();
+    }
+    document.addEventListener('DOMContentLoaded', () => {
+        const sel = document.getElementById('admin-order-date');
+        if (sel && window.DateFilter) sel.innerHTML = window.DateFilter.optionsHtml(sel.value);
+    });
 
     async function onOrderCompanyChange() {
         const sel = document.getElementById('admin-order-location');

@@ -1195,10 +1195,17 @@ router.get('/:slug/orders', requireCompanyAuth, async (req, res) => {
         // their history apart. Shared-access-code sessions and accounts with no
         // shop are untouched: they still see the whole company, as before.
         const ownLocation = req.companyUser && req.companyUser.location_id;
+        // Optional date filter (?from=&to=, ISO timestamps from the Order History
+        // drop-down). With a range the whole range is shown, up to 500 orders;
+        // without one, the latest 50 as before.
+        const when = v => (v && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+        const from = when(req.query.from), to = when(req.query.to);
         const readHistory = (cols) => {
             let q = supabaseAdmin.from('orders').select(cols).eq('company_id', req.company.id);
             if (ownLocation) q = q.eq('location_id', ownLocation);
-            return q.order('created_at', { ascending: false }).limit(50);
+            if (from) q = q.gte('created_at', from);
+            if (to) q = q.lte('created_at', to);
+            return q.order('created_at', { ascending: false }).limit(from || to ? 500 : 50);
         };
         // fuel_surcharge / fee_lines arrive with migration 047, and the separate
         // PPG / Sundries invoice columns with 074; until then history reads without them.
