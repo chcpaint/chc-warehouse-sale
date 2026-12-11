@@ -69,9 +69,16 @@ test('both screens and both APIs carry the date filter', () => {
     assert.ok(ad.includes('Math.min(1000'));
 });
 
-test('console Orders opens grouped by customer, newest customer and newest order first', () => {
+test('console Orders opens on Needs Invoice, by date then customer, and never hides an open order', () => {
     const admin = fs.readFileSync(path.join(ROOT, 'admin/index.html'), 'utf8');
-    assert.ok(admin.includes("let orderGroupMode = 'customer';"));
+    assert.ok(admin.includes("let orderStageFilter = 'need_invoice';"));
+    assert.ok(admin.includes('<button class="stage-tab stage-tab-active" onclick="setOrderStage(\'need_invoice\', this)">'));
+    assert.ok(admin.includes("let orderGroupMode = 'date';"));
+    assert.ok(admin.includes("coName(x).localeCompare(coName(y)) || when(y) - when(x)"));
+    assert.ok(admin.includes("openParams.set('open_only', '1')"));
+    const ad = fs.readFileSync(path.join(ROOT, 'routes/admin.js'), 'utf8');
+    assert.ok(ad.includes(".not('status', 'in', '(closed,cancelled)')"));
+    assert.ok(admin.includes('id="grp-date"') && admin.includes('id="grp-customer"'));
     assert.ok(admin.includes("rows = rows.slice().sort((x, y) => when(y) - when(x));"));
     assert.ok(admin.includes('id="grp-customer"') && admin.includes('id="grp-branch"') && admin.includes('id="grp-all"'));
 });

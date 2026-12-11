@@ -2078,7 +2078,7 @@ router.delete('/promotions/:promotionId', async (req, res) => {
  */
 router.get('/orders', async (req, res) => {
     try {
-        const { company_id, status, from_date, to_date, location_id, page = 1, limit = 50 } = req.query;
+        const { company_id, status, from_date, to_date, location_id, page = 1, limit = 50, open_only } = req.query;
 
         let query = supabaseAdmin
             .from('orders')
@@ -2090,6 +2090,12 @@ router.get('/orders', async (req, res) => {
 
         if (status) query = query.eq('status', status);
         if (location_id) query = query.eq('location_id', location_id);
+        // Orders still open (not closed, cancelled or paid), however old: the
+        // console loads these too, so an order still needing an invoice is never
+        // hidden behind the latest 50.
+        if (open_only === '1') {
+            query = query.not('status', 'in', '(closed,cancelled)').or('payment_status.is.null,payment_status.neq.paid');
+        }
         // The date filter sends ISO timestamps; anything that is not a date is ignored.
         const when = v => (v && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
         if (when(from_date)) query = query.gte('created_at', when(from_date));
