@@ -1130,7 +1130,8 @@
                                 <i class="fas fa-circle-plus mr-1"></i> Item request
                             </button>
                             <div class="inline-flex rounded-lg border border-gray-300 overflow-hidden text-sm">
-                                <button id="grp-branch" onclick="setOrderGroup('branch', this)" class="px-3 py-1.5 bg-blue-700 text-white font-semibold"><i class="fas fa-warehouse mr-1"></i>By CHC Branch</button>
+                                <button id="grp-customer" onclick="setOrderGroup('customer', this)" class="px-3 py-1.5 bg-blue-700 text-white font-semibold"><i class="fas fa-building mr-1"></i>By Customer</button>
+                                <button id="grp-branch" onclick="setOrderGroup('branch', this)" class="px-3 py-1.5 bg-white text-gray-700 hover:bg-gray-50"><i class="fas fa-warehouse mr-1"></i>By CHC Branch</button>
                                 <button id="grp-all" onclick="setOrderGroup('all', this)" class="px-3 py-1.5 bg-white text-gray-700 hover:bg-gray-50">All</button>
                             </div>
                             <button onclick="openStockCounts()" class="px-3 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50" title="See a customer's stock counts and correct a miscount">
@@ -9571,7 +9572,9 @@
     let orderLocationFilterLoaded = false;
     let currentAdminOrders = [];
     let orderStageFilter = 'all';
-    let orderGroupMode = 'branch';   // default: group orders by servicing CHC branch
+    // Default: one group per customer, the customer with the newest order on top,
+    // and each customer's orders newest first. By CHC Branch and All stay one click away.
+    let orderGroupMode = 'customer';
     async function loadAdminOrders() {
         if (!orderLocationFilterLoaded) await refreshOrderLocationFilter();
         const companyId = document.getElementById('admin-order-company').value;
@@ -9785,7 +9788,8 @@
         orderGroupMode = mode;
         const active = 'px-3 py-1.5 bg-blue-700 text-white font-semibold';
         const idle = 'px-3 py-1.5 bg-white text-gray-700 hover:bg-gray-50';
-        const b = document.getElementById('grp-branch'), a = document.getElementById('grp-all');
+        const c = document.getElementById('grp-customer'), b = document.getElementById('grp-branch'), a = document.getElementById('grp-all');
+        if (c) c.className = mode === 'customer' ? active : idle;
         if (b) b.className = mode === 'branch' ? active : idle;
         if (a) a.className = mode === 'all' ? active : idle;
         renderAdminOrders();
@@ -9902,9 +9906,32 @@
         setCnt('cnt-inv', counts.invoiced); setCnt('cnt-closed', counts.closed);
         let rows = all;
         if (orderStageFilter !== 'all') rows = all.filter(o => (orderStageFilter === 'need_invoice' ? needsInvoiceStage(o) : orderStage(o).key === orderStageFilter));
+        // Newest first everywhere, whatever order they arrived in.
+        const when = o => new Date(o.created_at || 0).getTime();
+        rows = rows.slice().sort((x, y) => when(y) - when(x));
         const tbody = document.getElementById('orders-tbody');
         const emptyRow = '<tr><td colspan="9" class="px-4 py-8 text-center text-gray-400">No orders in this stage.</td></tr>';
-        if (orderGroupMode === 'branch') {
+        const groupHeader = (icon, name, g) => {
+            const tot = g.reduce((s2, o) => s2 + (parseFloat(o.total) || 0), 0);
+            const need = g.filter(o => needsInvoiceStage(o)).length;
+            return `<tr class="bg-blue-50 border-y-2 border-blue-200">
+                    <td colspan="9" class="px-4 py-2.5">
+                        <span class="font-bold text-blue-800"><i class="fas ${icon} mr-1.5"></i>${esc(name)}</span>
+                        <span class="text-xs text-gray-500 ml-3">${g.length} order${g.length === 1 ? '' : 's'} &middot; $${tot.toFixed(2)} &middot; latest ${esc(new Date(g[0].created_at).toLocaleDateString())}</span>
+                        ${need ? `<span class="text-xs font-semibold text-amber-600 ml-2"><i class="fas fa-triangle-exclamation mr-1"></i>${need} need invoice</span>` : ''}
+                    </td></tr>`;
+        };
+        if (orderGroupMode === 'customer') {
+            // Rows are newest first, so a customer's first row is its latest order,
+            // and customers appear in the order of their latest order.
+            const groups = new Map();
+            rows.forEach(o => {
+                const key = o.company_id || 'none';
+                if (!groups.has(key)) groups.set(key, { name: (o.companies && o.companies.name) || o.company_name || 'Customer', rows: [] });
+                groups.get(key).rows.push(o);
+            });
+            tbody.innerHTML = [...groups.values()].map(g => groupHeader('fa-building', g.name, g.rows) + g.rows.map(renderOrderRow).join('')).join('') || emptyRow;
+        } else if (orderGroupMode === 'branch') {
             const groups = {};
             rows.forEach(o => {
                 const bn = (o.company_locations && o.company_locations.supplier_branches && o.company_locations.supplier_branches.name) || 'Unassigned \u2014 no CHC branch';

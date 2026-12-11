@@ -68,3 +68,10 @@ test('both screens and both APIs carry the date filter', () => {
     const ad = fs.readFileSync(path.join(ROOT, 'routes/admin.js'), 'utf8');
     assert.ok(ad.includes('Math.min(1000'));
 });
+
+test('console Orders opens grouped by customer, newest customer and newest order first', () => {
+    const admin = fs.readFileSync(path.join(ROOT, 'admin/index.html'), 'utf8');
+    assert.ok(admin.includes("let orderGroupMode = 'customer';"));
+    assert.ok(admin.includes("rows = rows.slice().sort((x, y) => when(y) - when(x));"));
+    assert.ok(admin.includes('id="grp-customer"') && admin.includes('id="grp-branch"') && admin.includes('id="grp-all"'));
+});
