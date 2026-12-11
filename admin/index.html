@@ -4220,15 +4220,31 @@
             // and serialising them just makes the screen appear in two stages.
             const company = document.getElementById('db-company').value;
             const ptdUrl = '/dashboard/period-to-date' + (company ? `?company_id=${encodeURIComponent(company)}` : '');
+            // One automatic retry: a deploy or a dropped connection answers with a
+            // network error or a 5xx for a few seconds, and a second try a moment
+            // later usually lands. A 4xx is a real answer and is not retried.
+            const once = async (path) => {
+                try {
+                    const r = await adminFetch(path);
+                    if (r.status < 500) return r;
+                } catch (_) { /* network error: retry below */ }
+                await new Promise(res => setTimeout(res, 1500));
+                return adminFetch(path);
+            };
             const [resp, jobsResp, ptdResp] = await Promise.all([
-                adminFetch(`/dashboard${q}`),
-                adminFetch(`/dashboard/jobs${q}`),
-                adminFetch(ptdUrl).catch(() => null)
+                once(`/dashboard${q}`),
+                once(`/dashboard/jobs${q}`).catch(() => null),
+                once(ptdUrl).catch(() => null)
             ]);
-            if (!resp.ok) throw new Error('dashboard ' + resp.status);
+            if (!resp.ok) {
+                const body = await resp.json().catch(() => ({}));
+                const e = new Error(body.error || ('dashboard ' + resp.status));
+                e.status = resp.status;
+                throw e;
+            }
             const data = await resp.json();
             dbState.data = data;
-            dbState.jobs = jobsResp.ok ? await jobsResp.json() : null;
+            dbState.jobs = jobsResp && jobsResp.ok ? await jobsResp.json() : null;
             const ptd = ptdResp && ptdResp.ok ? await ptdResp.json() : null;
 
             document.getElementById('db-period-label').textContent = data.period.label;
@@ -4243,7 +4259,11 @@
         } catch (err) {
             console.error('Dashboard load failed:', err);
             const w = document.getElementById('db-warning');
-            w.textContent = 'The dashboard could not be loaded. Try Refresh; if it keeps failing the server log will say why.';
+            // Say which kind of failure it was, so a screenshot tells us where to look.
+            const why = err && err.status ? ` (the server answered ${err.status}${err.message && !/^dashboard \d+$/.test(err.message) ? ': ' + err.message.replace(/[.\s]+$/, '') : ''})`
+                : err && err.name === 'TypeError' && /fetch|network/i.test(err.message || '') ? ' (the server could not be reached)'
+                : err && err.message ? ` (${err.message})` : '';
+            w.textContent = 'The dashboard could not be loaded' + why + '. Try Refresh; if it keeps failing the server log will say why.';
             w.classList.remove('hidden');
         }
     }

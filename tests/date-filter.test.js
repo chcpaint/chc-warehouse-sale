@@ -82,3 +82,10 @@ test('console Orders opens on Needs Invoice, by date then customer, and never hi
     assert.ok(admin.includes("rows = rows.slice().sort((x, y) => when(y) - when(x));"));
     assert.ok(admin.includes('id="grp-customer"') && admin.includes('id="grp-branch"') && admin.includes('id="grp-all"'));
 });
+
+test('the console dashboard retries once on a dropped connection or a 5xx, and says what failed', () => {
+    const admin = fs.readFileSync(path.join(ROOT, 'admin/index.html'), 'utf8');
+    assert.ok(admin.includes('if (r.status < 500) return r;'));
+    assert.ok(admin.includes("once(`/dashboard${q}`)"));
+    assert.ok(admin.includes("'The dashboard could not be loaded' + why"));
+});
