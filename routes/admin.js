@@ -79,9 +79,14 @@ router.use('/platform/distributors', require('./distributors-admin'));
 
 // Identity bootstrap — lets the console (including an order-desk account) render
 // the right view without exposing anything the account cannot already see.
-router.get('/whoami', (req, res) => {
+router.get('/whoami', async (req, res) => {
     const distributorSettings = req.distributor ? req.distributor.settings : null;
+    // Customers whose item list this order-desk account keeps (migration 079):
+    // the console opens Customer Pricing for these.
+    const catalogueIds = req.admin.role === 'order_desk'
+        ? await require('../utils/catalogue-keepers').catalogueCompanyIds(req.admin.id) : [];
     res.json({
+        catalogue_company_ids: catalogueIds,
         id: req.admin.id, name: req.admin.name, email: req.admin.email,
         role: req.admin.role, company_id: req.admin.company_id, branch_id: req.admin.branch_id,
         distributor_id: req.admin.distributor_id,

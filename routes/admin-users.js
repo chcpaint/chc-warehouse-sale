@@ -39,6 +39,7 @@ const express = require('express');
 const crypto = require('crypto');
 const { supabaseAdmin } = require('../utils/supabase');
 const { requireSuperAdmin } = require('../middleware/auth');
+const { catalogueCompanyIds, setCatalogues } = require('../utils/catalogue-keepers');
 const { stripHtml, validateEmail, isValidUUID } = require('../utils/sanitize');
 const { sendInvite } = require('../utils/email');
 const { staffBranchIds, staffCompanyIds } = require('../utils/order-scope');
@@ -244,8 +245,8 @@ router.get('/:id/assignments', async (req, res) => {
         const { data: user } = await supabaseAdmin.from('admin_users').select('id, branch_id, role').eq('id', id).maybeSingle();
         if (!user) return res.status(404).json({ error: 'User not found.' });
 
-        const [branch_ids, company_ids] = await Promise.all([staffBranchIds(user), staffCompanyIds(user)]);
-        res.json({ branch_ids, company_ids, assignable: ASSIGNABLE_ROLES.includes(user.role) });
+        const [branch_ids, company_ids, catalogue_company_ids] = await Promise.all([staffBranchIds(user), staffCompanyIds(user), catalogueCompanyIds(user.id)]);
+        res.json({ branch_ids, company_ids, catalogue_company_ids, assignable: ASSIGNABLE_ROLES.includes(user.role) });
     } catch (err) {
         console.error('Assignment load error:', err);
         res.status(500).json({ error: 'Failed to load this account’s access.' });
@@ -264,6 +265,15 @@ router.put('/:id/assignments', async (req, res) => {
         }
 
         const result = await setAssignments(id, req.body.branch_ids, req.body.company_ids);
+        // Item lists this account keeps (Customer Pricing for just those customers).
+        if (req.body.catalogue_company_ids !== undefined) {
+            try {
+                result.catalogue_company_ids = await setCatalogues(id, req.body.catalogue_company_ids);
+            } catch (e) {
+                if (/admin_user_catalogues/.test(e.message || '')) return res.status(400).json({ error: 'Run migration 079 first, then save again.' });
+                throw e;
+            }
+        }
         await logAction(req.admin.id, 'admin_user_access_updated', id, result, req.ip);
         res.json({ message: 'Access updated.', ...result });
     } catch (err) {

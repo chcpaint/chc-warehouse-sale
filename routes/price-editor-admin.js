@@ -53,6 +53,7 @@
  */
 
 const express = require('express');
+const { catalogueCompanyIds } = require('../utils/catalogue-keepers');
 const { supabaseAdmin } = require('../utils/supabase');
 const { libraryTable } = require('../utils/library-scope');
 const { stripHtml, isValidUUID } = require('../utils/sanitize');
@@ -88,10 +89,23 @@ async function logAction(adminId, action, entityType, entityId, details, ip) {
     }
 }
 
-/** Role gate; a company-scoped admin is also fenced to their own customer. */
-function requirePricingAccess(req, res, next) {
+/**
+ * Role gate; a company-scoped admin is also fenced to their own customer.
+ *
+ * An order-desk account ticked as keeper of particular customers' item lists
+ * (utils/catalogue-keepers.js, migration 079) gets in for those customers only:
+ * req.catalogueCompanyIds narrows the customer list, and any other customer is
+ * refused. It never unlocks PPG prices (canUnlockPPG is by role).
+ */
+async function requirePricingAccess(req, res, next) {
     if (!canEditPrices(req.admin)) {
-        return res.status(403).json({ error: 'Your account cannot edit customer pricing.' });
+        const ids = req.admin && req.admin.role === 'order_desk' ? await catalogueCompanyIds(req.admin.id) : [];
+        if (!ids.length) return res.status(403).json({ error: 'Your account cannot edit customer pricing.' });
+        if (req.params.companyId && !ids.includes(req.params.companyId)) {
+            return res.status(403).json({ error: 'You look after other customers\u2019 item lists, not this one.' });
+        }
+        req.catalogueCompanyIds = ids;
+        return next();
     }
     const companyId = req.params.companyId;
     if (companyId && req.admin.role === 'admin' && req.admin.company_id !== companyId) {
@@ -254,6 +268,7 @@ router.get('/companies', requirePricingAccess, async (req, res) => {
             .select('id, name, is_active').order('name');
         if (req.distributor) query = query.eq('distributor_id', req.distributor.id);
         if (req.admin.role === 'admin') query = query.eq('id', req.admin.company_id);
+        if (req.catalogueCompanyIds) query = query.in('id', req.catalogueCompanyIds);
 
         const { data, error } = await query;
         if (error) throw error;

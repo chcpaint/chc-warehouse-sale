@@ -2700,7 +2700,10 @@
                     <p class="text-xs text-gray-400 mt-1 mb-3">They'll see orders for every branch checked here.</p>
                     <label class="block text-sm font-medium text-gray-700 mb-1">Customers <span class="font-normal text-gray-400">(optional)</span></label>
                     <div id="access-company-list" class="border rounded-lg p-2 max-h-40 overflow-y-auto text-sm space-y-1"></div>
-                    <p class="text-xs text-gray-400 mt-1">Leave unchecked to see every customer the checked branches serve.</p>
+                    <p class="text-xs text-gray-400 mt-1 mb-3">Leave unchecked to see every customer the checked branches serve.</p>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Keeps the item list and prices for <span class="font-normal text-gray-400">(optional)</span></label>
+                    <div id="access-catalogue-list" class="border rounded-lg p-2 max-h-40 overflow-y-auto text-sm space-y-1"></div>
+                    <p class="text-xs text-gray-400 mt-1">Opens Customer Pricing for just these customers: their whole item list with prices, and price changes. PPG prices stay locked to the master.</p>
                 </div>
                 <button type="submit" class="w-full bg-blue-700 hover:bg-blue-800 text-white font-semibold py-3 rounded-lg">Save access</button>
             </form>
@@ -2990,6 +2993,15 @@
                 if (!keep) el.classList.add('hidden');
             });
             document.body.classList.add('order-desk-only');
+            // An order desk that keeps some customers' item lists (migration 079)
+            // also gets Customer Pricing, for just those customers.
+            if (admin.user.role === 'order_desk') {
+                adminFetch('/whoami').then(r => r.json()).then(w => {
+                    if (w && Array.isArray(w.catalogue_company_ids) && w.catalogue_company_ids.length) {
+                        document.querySelectorAll('.sidebar-link[data-nav="pricing"]').forEach(el => el.classList.remove('hidden'));
+                    }
+                }).catch(() => {});
+            }
             // The Items screen's customer picker reads the customer list.
             if (admin.user.role === 'sales_director') loadCompanies();
             irCount();
@@ -11050,6 +11062,7 @@
             const data = await resp.json();
             renderCheckList('access-branch-list', adminBranches, data.branch_ids || []);
             renderCheckList('access-company-list', adminCompanies, data.company_ids || []);
+            renderCheckList('access-catalogue-list', adminCompanies, data.catalogue_company_ids || []);
             showModal('admin-access-modal');
         } catch (err) { alert('Failed to load their current access.'); }
     }
@@ -11061,7 +11074,8 @@
                 method: 'PUT',
                 body: JSON.stringify({
                     branch_ids: checkedValues('access-branch-list'),
-                    company_ids: checkedValues('access-company-list')
+                    company_ids: checkedValues('access-company-list'),
+                    catalogue_company_ids: checkedValues('access-catalogue-list')
                 })
             });
             const d = await resp.json();

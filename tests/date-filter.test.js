@@ -89,3 +89,11 @@ test('the console dashboard retries once on a dropped connection or a 5xx, and s
     assert.ok(admin.includes("once(`/dashboard${q}`)"));
     assert.ok(admin.includes("'The dashboard could not be loaded' + why"));
 });
+
+test('the staff Access screen can tick which customers an order desk keeps the item list for', () => {
+    const admin = fs.readFileSync(path.join(ROOT, 'admin/index.html'), 'utf8');
+    assert.ok(admin.includes('id="access-catalogue-list"'));
+    assert.ok(admin.includes("catalogue_company_ids: checkedValues('access-catalogue-list')"));
+    const mig = fs.readFileSync(path.join(ROOT, 'migrations/079_catalogue_keepers.sql'), 'utf8');
+    assert.ok(mig.includes('admin_user_catalogues') && mig.includes('ENABLE ROW LEVEL SECURITY'));
+});

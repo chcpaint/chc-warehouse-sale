@@ -411,6 +411,36 @@ test('order_desk is refused on every pricing route', async () => {
     assert.equal(stored(p).price, 10);
 });
 
+test('an order desk that keeps one customer\'s item list prices that customer only, and PPG stays locked', async () => {
+    asRole('order_desk', { id: uid('eric-desk') });
+    const mine = uid('co-keep-mine'), other = uid('co-keep-other');
+    const pm = uid('p-keep-mine'), po = uid('p-keep-other'), ppg = uid('p-keep-ppg');
+    seedCompany(mine, 'York Mills Keep'); seedCompany(other, 'Someone Else');
+    seedProduct(pm, mine, { sku: 'KEEP-1', price: 10 }); seedProduct(po, other, { sku: 'KEEP-1', price: 10 });
+    seedLibrary('PPG-KEEP-1', 50, 'PPG');
+    seedProduct(ppg, mine, { sku: 'PPG-KEEP-1', brand: 'PPG', price: 50 });
+    fake.db.admin_user_catalogues = [{ admin_user_id: uid('eric-desk'), company_id: mine }];
+
+    const list = await request(app).get('/api/admin/pricing/companies');
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.body.companies.map(c => c.name), ['York Mills Keep']);
+    assert.equal((await request(app).get(`/api/admin/pricing/companies/${mine}/products`)).status, 200);
+    assert.equal((await put(mine, pm, { price: 9 })).status, 200);
+    assert.equal(stored(pm).price, 9);
+
+    assert.equal((await request(app).get(`/api/admin/pricing/companies/${other}/products`)).status, 403);
+    assert.equal((await put(other, po, { price: 5 })).status, 403);
+    assert.equal(stored(po).price, 10);
+
+    const locked = await put(mine, ppg, { price: 40, unlock_ppg: true });
+    assert.ok([403, 409].includes(locked.status), String(locked.status));
+    assert.equal(stored(ppg).price, 50);
+
+    // Unticked: gone at once.
+    fake.db.admin_user_catalogues = [];
+    assert.equal((await request(app).get('/api/admin/pricing/companies')).status, 403);
+});
+
 test('a company admin can price their own customer only', async () => {
     const mine = uid('co-ca-mine'), other = uid('co-ca-other');
     const pm = uid('p-ca-mine'), po = uid('p-ca-other');
