@@ -441,6 +441,28 @@ test('an order desk that keeps one customer\'s item list prices that customer on
     assert.equal((await request(app).get('/api/admin/pricing/companies')).status, 403);
 });
 
+test('a sales director runs promotions for any customer of their distributor, not another distributor\'s, and not global ones', async () => {
+    const mine = uid('co-sd-mine'), theirs = uid('co-sd-theirs'), pm = uid('p-sd-mine'), pt = uid('p-sd-theirs');
+    seedCompany(mine, 'SD Mine'); seedCompany(theirs, 'SD Theirs');
+    fake.db.companies.find(c => c.id === mine).distributor_id = uid('dist-chc');
+    fake.db.companies.find(c => c.id === theirs).distributor_id = uid('dist-other');
+    seedProduct(pm, mine, { sku: 'SD-1', price: 20 }); seedProduct(pt, theirs, { sku: 'SD-1', price: 20 });
+    asRole('sales_director', { distributor_id: uid('dist-chc') });
+    const body = (co, p) => ({ company_id: co, product_id: p, promo_price: 15, starts_at: '2026-12-01T00:00:00Z', ends_at: '2027-01-31T00:00:00Z' });
+
+    const ok = await request(app).post('/api/admin/promotions').send(body(mine, pm));
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.equal((await request(app).post('/api/admin/promotions').send(body(theirs, pt))).status, 403);
+    assert.equal((await request(app).post('/api/admin/promotions').send(body('', pm))).status, 400);
+    assert.equal((await request(app).post('/api/admin/promotions').send(body(mine, pt))).status, 400, 'item from another list');
+
+    const promoId = fake.db.promotions.find(x => x.product_id === pm).id;
+    assert.equal((await request(app).put(`/api/admin/promotions/${promoId}`).send({ promo_price: 14 })).status, 200);
+    const list = await request(app).get('/api/admin/promotions');
+    assert.ok(list.body.promotions.some(x => x.id === promoId));
+    assert.equal((await request(app).delete(`/api/admin/promotions/${promoId}`)).status, 200);
+});
+
 test('a company admin can price their own customer only', async () => {
     const mine = uid('co-ca-mine'), other = uid('co-ca-other');
     const pm = uid('p-ca-mine'), po = uid('p-ca-other');

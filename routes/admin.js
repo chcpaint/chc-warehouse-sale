@@ -1859,10 +1859,32 @@ router.post('/companies/:companyId/email-setup/branch-staff/remove', requireComp
 // ============================================================
 
 /**
+ * A sales director works promotions for every customer of their own
+ * distributor (not distributor-wide "global" ones, which stay a super admin's).
+ * Returns the company ids they may touch.
+ */
+async function promoCompanyIds(req) {
+    let q = supabaseAdmin.from('companies').select('id');
+    if (req.admin.distributor_id) q = q.eq('distributor_id', req.admin.distributor_id);
+    const { data } = await q;
+    return (data || []).map(c => c.id);
+}
+const isSalesDirector = req => req.admin && req.admin.role === 'sales_director';
+
+/**
  * GET /api/admin/promotions
  */
 router.get('/promotions', async (req, res) => {
     try {
+        if (isSalesDirector(req)) {
+            const ids = await promoCompanyIds(req);
+            const baseSelect = `*, products (id, name, sku, brand, price), companies (id, name)`;
+            const { data: mine } = ids.length ? await supabaseAdmin.from('promotions').select(baseSelect)
+                .in('company_id', ids).order('created_at', { ascending: false }) : { data: [] };
+            const { data: glob } = await supabaseAdmin.from('promotions').select(baseSelect)
+                .is('company_id', null).order('created_at', { ascending: false });
+            return res.json({ promotions: [...(mine || []), ...(glob || [])] });
+        }
         let query = supabaseAdmin
             .from('promotions')
             .select(`
@@ -1909,9 +1931,19 @@ router.post('/promotions', optionalImage('image'), async (req, res) => {
             return res.status(400).json({ error: 'Product, promotional price, start date, and end date are required.' });
         }
 
-        // Non-super admins can only create promotions for their own company
-        if (req.admin.role !== 'super_admin') {
+        // Non-super admins can only create promotions for their own company;
+        // a sales director for any customer of their distributor (not global).
+        if (isSalesDirector(req)) {
+            if (!promo.company_id) return res.status(400).json({ error: 'Choose the customer this promotion is for.' });
+            if (!(await promoCompanyIds(req)).includes(promo.company_id)) return res.status(403).json({ error: 'Access denied for this company.' });
+        } else if (req.admin.role !== 'super_admin') {
             promo.company_id = req.admin.company_id;
+        }
+        // The item must be on that customer's own list.
+        if (promo.company_id) {
+            const { data: prod } = await supabaseAdmin.from('products').select('id')
+                .eq('id', promo.product_id).eq('company_id', promo.company_id).maybeSingle();
+            if (!prod) return res.status(400).json({ error: 'That item is not on this customer\u2019s list.' });
         }
 
         const promoId = crypto.randomUUID();
@@ -1981,7 +2013,11 @@ router.put('/promotions/:promotionId', optionalImage('image'), async (req, res) 
                 .from('promotions').select('id, company_id').eq('id', req.params.promotionId).maybeSingle());
         }
         if (!existing) return res.status(404).json({ error: 'Promotion not found.' });
-        if (req.admin.role !== 'super_admin' && existing.company_id !== req.admin.company_id) {
+        if (isSalesDirector(req)) {
+            if (!existing.company_id || !(await promoCompanyIds(req)).includes(existing.company_id)) {
+                return res.status(403).json({ error: 'Access denied for this promotion.' });
+            }
+        } else if (req.admin.role !== 'super_admin' && existing.company_id !== req.admin.company_id) {
             return res.status(403).json({ error: 'Access denied for this promotion.' });
         }
 
@@ -2053,7 +2089,11 @@ router.delete('/promotions/:promotionId', async (req, res) => {
                 .from('promotions').select('id, company_id').eq('id', req.params.promotionId).maybeSingle());
         }
         if (!existing) return res.status(404).json({ error: 'Promotion not found.' });
-        if (req.admin.role !== 'super_admin' && existing.company_id !== req.admin.company_id) {
+        if (isSalesDirector(req)) {
+            if (!existing.company_id || !(await promoCompanyIds(req)).includes(existing.company_id)) {
+                return res.status(403).json({ error: 'Access denied for this promotion.' });
+            }
+        } else if (req.admin.role !== 'super_admin' && existing.company_id !== req.admin.company_id) {
             return res.status(403).json({ error: 'Access denied for this promotion.' });
         }
 

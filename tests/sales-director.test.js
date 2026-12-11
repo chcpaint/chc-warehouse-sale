@@ -60,7 +60,10 @@ test('a sales director reaches the customer list, catalogs, pricing and orders',
         ['POST', '/companies/c1/catalog-upload'], ['POST', '/companies/c1/catalog-image'],
         ['GET', '/pricing/companies'], ['GET', '/pricing/companies/c1/products'],
         ['PUT', '/pricing/companies/c1/products/p1/price'], ['POST', '/pricing/companies/c1/bulk'],
-        ['PUT', '/companies/c1/orders/o1/items']
+        ['PUT', '/companies/c1/orders/o1/items'],
+        // Dec 2026: remove items, and run promotions for any customer.
+        ['DELETE', '/companies/c1/products/p1'], ['POST', '/companies/c1/products/bulk-delete'],
+        ['GET', '/promotions'], ['POST', '/promotions'], ['PUT', '/promotions/pr1'], ['DELETE', '/promotions/pr1']
     ];
     for (const [m, p] of ok) assert.equal(reach('sales_director', m, p).passed, true, `${m} ${p}`);
 });
@@ -74,7 +77,6 @@ test('a sales director cannot create or configure anything', () => {
         ['PUT', '/companies/c1/modules'], ['GET', '/billing/companies'],
         ['POST', '/companies/c1/fees-rebates/fee-rules'], ['GET', '/audit-log'],
         ['POST', '/branches'], ['POST', '/branding/logo'],
-        ['DELETE', '/companies/c1/products/p1'], ['POST', '/companies/c1/products/bulk-delete'],
         ['PUT', '/companies/c1/products/p1/barcode']
     ];
     for (const [m, p] of refused) {
@@ -85,7 +87,8 @@ test('a sales director cannot create or configure anything', () => {
 });
 
 test('the order manager did not gain the sales director\'s extra reach', () => {
-    for (const [m, p] of [['GET', '/companies'], ['POST', '/companies/c1/products'], ['PUT', '/companies/c1/products/p1'], ['POST', '/companies/c1/catalog-upload']]) {
+    for (const [m, p] of [['GET', '/companies'], ['POST', '/companies/c1/products'], ['PUT', '/companies/c1/products/p1'], ['POST', '/companies/c1/catalog-upload'],
+        ['DELETE', '/companies/c1/products/p1'], ['GET', '/promotions'], ['POST', '/promotions']]) {
         assert.equal(reach('order_manager', m, p).passed, false, `${m} ${p}`);
         assert.equal(reach('order_desk', m, p).passed, false, `desk ${m} ${p}`);
     }

@@ -379,10 +379,10 @@ const ORDER_ONLY_ROLES = ['order_desk', 'order_manager', 'sales_director'];
 
 /**
  * What a sales director may do ON TOP of the order-manager list above: see the
- * customer list, browse a customer's catalog, and add or edit items in it.
- * Nothing else is added -- no creating or editing companies, locations,
- * users, tax, modules, billing or fees; no deleting items. Prices on existing
- * items go through the Customer Pricing endpoints already in the base list.
+ * customer list, browse a customer's catalog, add, edit and remove items in it,
+ * and run promotions for any customer. Nothing else is added -- no creating or
+ * editing companies, locations, users, tax, modules, billing or fees. Prices on
+ * existing items go through the Customer Pricing endpoints already in the base list.
  */
 const SALES_DIRECTOR_EXTRA = [
     ['GET', /^\/companies$/],
@@ -392,7 +392,17 @@ const SALES_DIRECTOR_EXTRA = [
     ['PUT', /^\/companies\/[^/]+\/products\/[^/]+$/],
     ['POST', /^\/companies\/[^/]+\/catalog-upload$/],
     ['POST', /^\/companies\/[^/]+\/catalog-image$/],
-    ['GET', /^\/companies\/[^/]+\/locations$/]
+    ['GET', /^\/companies\/[^/]+\/locations$/],
+    // Removing items from a customer's list (per Adam, Dec 2026: Frank keeps
+    // every customer's list) -- the same routes a full admin uses.
+    ['DELETE', /^\/companies\/[^/]+\/products\/[^/]+$/],
+    ['POST', /^\/companies\/[^/]+\/products\/bulk-delete$/],
+    // Promotions for any customer of their own distributor. routes/admin.js
+    // fences them to that distributor and keeps "global" promotions read-only.
+    ['GET', /^\/promotions$/],
+    ['POST', /^\/promotions$/],
+    ['PUT', /^\/promotions\/[^/]+$/],
+    ['DELETE', /^\/promotions\/[^/]+$/]
 ];
 
 function restrictOrderDesk(req, res, next) {
