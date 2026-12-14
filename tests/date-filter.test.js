@@ -97,3 +97,10 @@ test('the staff Access screen can tick which customers an order desk keeps the i
     const mig = fs.readFileSync(path.join(ROOT, 'migrations/079_catalogue_keepers.sql'), 'utf8');
     assert.ok(mig.includes('admin_user_catalogues') && mig.includes('ENABLE ROW LEVEL SECURITY'));
 });
+
+test('the console menu scrolls in either look, so the look switch at its foot is always on screen', () => {
+    const admin = fs.readFileSync(path.join(ROOT, 'admin/index.html'), 'utf8');
+    assert.ok(admin.includes('<nav class="flex-1 py-4 overflow-y-auto min-h-0">'));
+    const look = fs.readFileSync(path.join(ROOT, 'public/admin-look.js'), 'utf8');
+    assert.ok(look.includes('Use new look') && look.includes('Use classic look'));
+});
