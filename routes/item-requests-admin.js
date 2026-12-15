@@ -288,8 +288,9 @@ router.post('/', photosIn, async (req, res) => {
         }
         await logAction(req, 'item_request_entered', created.id, { company: company.name, item: created.item_name, via: created.received_via });
 
-        // The inbox hears about it too, so whoever covers sees every request in one place.
-        IR.inboxForCompany(companyId).then(to => sendItemRequestNew({
+        // The branch serving this shop and the request inbox hear about it;
+        // email trouble never loses the request.
+        IR.inboxForRequest(companyId, created.location_id).then(to => sendItemRequestNew({
             to, ref: IR.refOf(created), companyName: company.name, locationName: location ? location.name : '',
             request: created, consoleUrl: `${appUrl()}/admin`,
             photos: photos.photos.map(p => ({ buffer: p.file.buffer, mime: p.check.mime, ext: p.check.ext }))

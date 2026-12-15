@@ -18,6 +18,7 @@
 
 const { supabaseAdmin } = require('./supabase');
 const { forStep } = require('./staff-email-prefs');
+const { servingBranchEmails } = require('./recipients');
 const { checkImageUpload } = require('./image-upload');
 
 const BUCKET = 'item-request-photos';
@@ -103,6 +104,26 @@ async function inboxForCompany(companyId) {
     return forStep(companyId, 'item_request', inboxOf(await distributorFor(companyId)));
 }
 
+/**
+ * Who is emailed about one request: the CHC branch that serves the request's
+ * shop (the same people that shop's order emails go to) PLUS the distributor's
+ * inbox, so the branch that will stock and ship the item hears about it first
+ * hand and the inbox still sees every request in one place. A request with no
+ * shop, or a shop with no branch set, goes to the inbox alone. Branch trouble
+ * never stops the inbox email. The "New item requests" staff switch still
+ * applies to everyone on the list.
+ */
+async function inboxForRequest(companyId, locationId) {
+    const inbox = inboxOf(await distributorFor(companyId));
+    let branch = [];
+    if (locationId) {
+        try { branch = await servingBranchEmails(locationId); }
+        catch (e) { console.error('Item request: could not look up the serving branch:', e.message); }
+    }
+    const all = [...new Set([...branch, ...inbox].map(e => String(e || '').trim().toLowerCase()).filter(isEmail))];
+    return forStep(companyId, 'item_request', all);
+}
+
 /** Validate and save the inbox list on a distributor. */
 async function saveInbox(distributorId, emails) {
     const list = (Array.isArray(emails) ? emails : String(emails || '').split(/[\s,;]+/))
@@ -184,6 +205,6 @@ async function productsFor(rows) {
 module.exports = {
     BUCKET, MAX_PHOTOS, PHOTO_BYTES, STATUSES, RECEIVED_VIA, COLUMNS, FALLBACK_INBOX,
     clean, isEmail, missingTable, refOf, normalizeRequest,
-    distributorFor, inboxOf, inboxForCompany, saveInbox,
+    distributorFor, inboxOf, inboxForCompany, inboxForRequest, saveInbox,
     checkPhotos, storePhotos, signedPhotos, productsFor
 };

@@ -213,6 +213,23 @@ test('the list matches who the sending code actually emails', async () => {
     assert.deepEqual([...ym.everyone.map(x => x.email)].sort(), [...sent.to].sort());
 });
 
+test('item requests reach the branch serving the shop: the branch list plus its assigned staff, nobody disabled', async () => {
+    setup();
+    const { servingBranchEmails, resolveOrderRecipients } = require('../utils/recipients');
+    const got = await servingBranchEmails(LOC);
+    assert.deepEqual([...got].sort(), ['asaad@chc.example', 'markham@chc.example']);
+    // ...the same CHC people that shop's order emails go to.
+    const sent = await resolveOrderRecipients({ company_id: CO, location_id: LOC });
+    assert.deepEqual([...sent.staffTo].sort(), [...got].sort());
+    // A shop with no branch, an unknown shop, or no shop at all: nobody extra.
+    assert.deepEqual(await servingBranchEmails(LOC2), []);
+    assert.deepEqual(await servingBranchEmails('33333333-3333-4333-8333-399999999999'), []);
+    assert.deepEqual(await servingBranchEmails(null), []);
+    // A switched-off branch gets nothing.
+    fake.db.supplier_branches[0].is_active = false;
+    assert.deepEqual(await servingBranchEmails(LOC), []);
+});
+
 test('a switched-off branch shows no CHC recipients, as nothing is sent to it', async () => {
     setup();
     fake.db.supplier_branches[0].is_active = false;

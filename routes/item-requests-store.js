@@ -130,8 +130,9 @@ router.post('/', photosIn, async (req, res) => {
             }
         }
 
-        // The inbox hears about it; email trouble never loses the request.
-        IR.inboxForCompany(companyId).then(to => sendItemRequestNew({
+        // The branch serving this shop and the request inbox hear about it;
+        // email trouble never loses the request.
+        IR.inboxForRequest(companyId, created.location_id).then(to => sendItemRequestNew({
             to, ref: IR.refOf(created), companyName: req.company.name, locationName: location ? location.name : '',
             request: created, replyTo: created.requested_by_email || undefined,
             photos: photos.photos.map(p => ({ buffer: p.file.buffer, mime: p.check.mime, ext: p.check.ext })),

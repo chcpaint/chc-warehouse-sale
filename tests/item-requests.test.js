@@ -23,6 +23,7 @@ let fake = createFakeSupabase();
 let authCompany = null;
 let authUser = null;
 let admin = null;
+let branchLookupFails = false;
 const mail = { created: [], closed: [] };
 
 const supabaseProxy = new Proxy({}, {
@@ -51,7 +52,15 @@ const stubs = {
     },
     [path.join(ROOT, 'utils/recipients.js')]: {
         resolveOrderRecipients: async () => ({ to: ['shop@example.invalid'], staffTo: [], customerTo: ['shop@example.invalid'], replyTo: null }),
-        validEmails: (l) => l
+        validEmails: (l) => l,
+        // The real one is covered in tests/email-setup.test.js; here, the shop's
+        // branch list straight from the fake tables.
+        servingBranchEmails: async (locId) => {
+            if (branchLookupFails) throw new Error('network');
+            const loc = fake.db.company_locations.find(l => l.id === locId);
+            const b = loc && (fake.db.supplier_branches || []).find(x => x.id === loc.supplier_branch_id);
+            return b && b.is_active !== false ? b.emails : [];
+        }
     },
     [path.join(ROOT, 'utils/email.js')]: {
         sendItemRequestNew: async (o) => { mail.created.push(o); return { sent: true }; },
@@ -91,6 +100,9 @@ const CO = '11111111-1111-4111-8111-111111111111';
 const CO2 = '22222222-2222-4222-8222-222222222222';
 const LOC = '33333333-3333-4333-8333-333333333333';
 const LOC2 = '33333333-3333-4333-8333-333333333334';
+const LOC3 = '33333333-3333-4333-8333-333333333335';
+const BR_WOOD = '66666666-6666-4666-8666-666666666601';
+const BR_OAK = '66666666-6666-4666-8666-666666666602';
 const PROD = '55555555-5555-4555-8555-555555555501';
 const DIST = '44444444-4444-4444-8444-444444444444';
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 1)]);
@@ -103,8 +115,12 @@ function reset({ inbox = ['adam@chcpaint.com'] } = {}) {
             { id: CO, name: 'Concord Collision', slug: 'concord', distributor_id: DIST },
             { id: CO2, name: 'Weins', slug: 'weins', distributor_id: DIST }],
         company_locations: [
-            { id: LOC, company_id: CO, name: 'Concord', is_active: true },
-            { id: LOC2, company_id: CO2, name: 'Weins 1', is_active: true }],
+            { id: LOC, company_id: CO, name: 'Concord', is_active: true, supplier_branch_id: BR_WOOD },
+            { id: LOC2, company_id: CO2, name: 'Weins 1', is_active: true },
+            { id: LOC3, company_id: CO, name: 'Milton', is_active: true, supplier_branch_id: BR_OAK }],
+        supplier_branches: [
+            { id: BR_WOOD, name: 'Woodbridge', emails: ['gabe@chcpaint.com', 'Fran@chcpaint.com'], is_active: true },
+            { id: BR_OAK, name: 'Oakville', emails: ['amarbir@chcpaint.com', 'adam@chcpaint.com'], is_active: true }],
         products: [{ id: PROD, company_id: CO, sku: 'MMM05887', name: '3M EZ Sand', price: 109.99, is_active: true, price_on_request: false }],
         item_requests: [], audit_log: []
     });
@@ -112,6 +128,7 @@ function reset({ inbox = ['adam@chcpaint.com'] } = {}) {
     authUser = null;
     admin = { id: 'a1', role: 'super_admin', name: 'Adam B', email: 'adam@chcpaint.com' };
     mail.created = []; mail.closed = [];
+    branchLookupFails = false;
 }
 
 function app() {
@@ -127,7 +144,7 @@ const tick = () => new Promise(r => setTimeout(r, 20));
 // From the store
 // ---------------------------------------------------------------------------
 
-test('a shop asks for an item; it is saved under that customer and the inbox is emailed', async () => {
+test('a shop asks for an item; it is saved under that customer and its branch and the inbox are emailed', async () => {
     reset();
     const r = await request(app()).post('/api/store/concord/item-requests').send({
         item_name: 'Norton SpeedGrip 1 min', part_number: '04615', quantity: '2', notes: 'For bumper repairs',
@@ -142,7 +159,7 @@ test('a shop asks for an item; it is saved under that customer and the inbox is 
     assert.equal(saved.requested_by_email, 'pat@example.invalid');
     await tick();
     assert.equal(mail.created.length, 1);
-    assert.deepEqual(mail.created[0].to, ['adam@chcpaint.com']);
+    assert.deepEqual(mail.created[0].to, ['gabe@chcpaint.com', 'fran@chcpaint.com', 'adam@chcpaint.com']);
     assert.equal(mail.created[0].companyName, 'Concord Collision');
     assert.equal(mail.created[0].locationName, 'Concord');
 });
@@ -200,6 +217,48 @@ test('with no inbox set, requests still reach someone (the distributor’s suppo
     assert.deepEqual(mail.created[0].to, ['info@chcpaint.com']);
 });
 
+test('each request goes to the branch serving that shop, not another branch (Milton -> Oakville)', async () => {
+    reset();
+    await request(app()).post('/api/store/concord/item-requests').send({ item_name: 'Uni-wire 1L', location_id: LOC3 });
+    await tick();
+    // Oakville plus the inbox, with the inbox address only once; Woodbridge is not on it.
+    assert.deepEqual(mail.created[0].to, ['amarbir@chcpaint.com', 'adam@chcpaint.com']);
+    assert.equal(mail.created[0].locationName, 'Milton');
+});
+
+test('a shop logged in to its own location: the request follows that location’s branch', async () => {
+    reset();
+    authUser = { id: 'u1', location_id: LOC3 };
+    await request(app()).post('/api/store/concord/item-requests').send({ item_name: 'Tape', location_id: LOC });
+    await tick();
+    assert.ok(mail.created[0].to.includes('amarbir@chcpaint.com'));
+    assert.ok(!mail.created[0].to.includes('gabe@chcpaint.com'));
+});
+
+test('no shop, a shop with no branch, a switched-off branch, or a failed branch lookup: the inbox still gets it', async () => {
+    const cases = [
+        ['No shop', () => {}, undefined],
+        ['No branch', () => { fake.db.company_locations[0].supplier_branch_id = null; }, LOC],
+        ['Branch off', () => { fake.db.supplier_branches[0].is_active = false; }, LOC],
+        ['Lookup fails', () => { branchLookupFails = true; }, LOC]
+    ];
+    for (const [item_name, arrange, location_id] of cases) {
+        reset(); arrange();
+        const r = await request(app()).post('/api/store/concord/item-requests').send({ item_name, location_id });
+        assert.equal(r.status, 201, item_name);
+        await tick();
+        assert.deepEqual(mail.created[0].to, ['adam@chcpaint.com'], item_name);
+    }
+});
+
+test('with "New item requests" switched off for staff, the branch is not emailed either', async () => {
+    reset();
+    fake.db.distributors[0].settings.staff_emails = { steps: { item_request: false }, domains: ['chcpaint.com'] };
+    await request(app()).post('/api/store/concord/item-requests').send({ item_name: 'Tape', location_id: LOC });
+    await tick();
+    assert.ok(!(mail.created[0] ? mail.created[0].to : []).some(e => e.endsWith('@chcpaint.com')));
+});
+
 // ---------------------------------------------------------------------------
 // In the console
 // ---------------------------------------------------------------------------
@@ -217,6 +276,7 @@ test('staff enter a request for a customer who called; it is marked as entered b
     assert.equal(saved.entered_by_name, 'Desk Dana');
     await tick();
     assert.equal(mail.created.length, 1);
+    assert.deepEqual(mail.created[0].to, ['gabe@chcpaint.com', 'fran@chcpaint.com', 'adam@chcpaint.com']);
 
     // ...but not for a customer outside their branch.
     const no = await request(app()).post('/api/admin/item-requests').send({ company_id: CO2, item_name: 'X', received_via: 'phone' });
@@ -303,7 +363,7 @@ test('the request form’s customer picker: everyone for head office, only their
     const all = await request(app()).get('/api/admin/item-requests/customers');
     assert.equal(all.status, 200);
     assert.deepEqual(all.body.companies.map(c => c.name).sort(), ['Concord Collision', 'Weins']);
-    assert.deepEqual(all.body.companies.find(c => c.id === CO).locations, [{ id: LOC, name: 'Concord' }]);
+    assert.deepEqual(all.body.companies.find(c => c.id === CO).locations.map(l => l.name).sort(), ['Concord', 'Milton']);
     admin = { id: 'd1', role: 'order_desk', name: 'Desk', loc_ids: [LOC2] };
     const desk = await request(app()).get('/api/admin/item-requests/customers');
     assert.deepEqual(desk.body.companies.map(c => c.name), ['Weins']);

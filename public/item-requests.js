@@ -518,7 +518,7 @@
             var r = await req('/settings');
             var d = await readJson(r);
             var m = modal('<h3 class="text-xl font-bold mb-1">Who is emailed about new requests</h3>' +
-                '<p class="text-sm text-gray-500 mb-3">Every new request, from a store or entered here, goes to these addresses. Add someone while you’re away; take them off when you’re back.</p>' +
+                '<p class="text-sm text-gray-500 mb-3">Every new request, from a store or entered here, goes to these addresses. It also goes to the CHC branch that serves the shop (the same people who get that shop’s order emails). Add someone while you’re away; take them off when you’re back.</p>' +
                 '<label for="iri-emails" class="block text-sm font-semibold text-gray-700 mb-1">Emails (one per line or comma-separated)</label>' +
                 '<textarea id="iri-emails" rows="4" class="w-full border rounded-lg px-3 py-2 font-mono text-sm" ' + (d.can_edit ? '' : 'disabled') + '>' + esc((d.notify_emails || []).join('\n')) + '</textarea>' +
                 (d.can_edit ? '' : '<p class="text-xs text-gray-500 mt-1">Only an admin can change this list.</p>') +

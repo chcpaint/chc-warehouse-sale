@@ -47,6 +47,33 @@ async function branchStaff(branchId) {
 }
 
 /**
+ * Everyone at one CHC branch who gets its emails: the manually-curated
+ * supplier_branches.emails list UNION whichever active staff are assigned to
+ * the branch in the Users admin screen (branchStaffEmails above). A branch
+ * switched off (is_active false) gets nothing.
+ */
+async function branchEmailsFor(branchId) {
+    if (!branchId) return [];
+    const { data: branch } = await supabaseAdmin
+        .from('supplier_branches').select('emails, is_active').eq('id', branchId).maybeSingle();
+    if (!branch || branch.is_active === false) return [];
+    const staffEmails = await branchStaffEmails(branchId);
+    return validEmails([...(Array.isArray(branch.emails) ? branch.emails : []), ...staffEmails]);
+}
+
+/**
+ * The branch that serves a customer's shop (company_locations.supplier_branch_id),
+ * as email addresses -- the same people that shop's order emails go to.
+ * [] when the shop has no branch set, or the branch is switched off.
+ */
+async function servingBranchEmails(locationId) {
+    if (!locationId) return [];
+    const { data: loc } = await supabaseAdmin
+        .from('company_locations').select('supplier_branch_id').eq('id', locationId).maybeSingle();
+    return loc && loc.supplier_branch_id ? branchEmailsFor(loc.supplier_branch_id) : [];
+}
+
+/**
  * Resolve who should be emailed for an order and who replies go to.
  * TO: the person who placed the order (order.contact_email) + the company's
  *     contact email (if set) + the company's manager/general group (optional,
@@ -84,17 +111,7 @@ async function resolveOrderRecipients(order, opts = {}) {
             .from('company_locations').select('supplier_branch_id, notify_emails').eq('id', order.location_id).single();
         if (loc) {
             if (Array.isArray(loc.notify_emails)) locationEmails = loc.notify_emails;
-            if (loc.supplier_branch_id) {
-                const { data: branch } = await supabaseAdmin
-                    .from('supplier_branches').select('emails, is_active').eq('id', loc.supplier_branch_id).single();
-                if (branch && branch.is_active !== false) {
-                    // Manually-curated branch list UNION whichever active staff are
-                    // now assigned to this branch in the Users admin screen -- see
-                    // branchStaffEmails above.
-                    const staffEmails = await branchStaffEmails(loc.supplier_branch_id);
-                    branchEmails = [...(Array.isArray(branch.emails) ? branch.emails : []), ...staffEmails];
-                }
-            }
+            if (loc.supplier_branch_id) branchEmails = await branchEmailsFor(loc.supplier_branch_id);
         }
     }
 
@@ -119,4 +136,4 @@ async function resolveOrderRecipients(order, opts = {}) {
     return { to, replyTo, staffTo, customerTo: customerList };
 }
 
-module.exports = { resolveOrderRecipients, validEmails, branchStaffEmails, branchStaff };
+module.exports = { resolveOrderRecipients, validEmails, branchStaffEmails, branchStaff, branchEmailsFor, servingBranchEmails };
