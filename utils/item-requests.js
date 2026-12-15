@@ -152,6 +152,57 @@ async function saveInbox(distributorId, emails) {
 }
 
 // ----------------------------------------------------------------------------
+// Forgiving search: what a shop types rarely matches our names exactly
+// ----------------------------------------------------------------------------
+// "TOP 72.368" is Topring 72-368, listed as TRG72-368; "AIR HOSE 3/8 X 50 X
+// 1/4 MNPT YELLOW" is "Easyflex Hose Yellow 50'" (IR-17, Dec 2026). When the
+// words as typed find nothing, look again by the part number's digits and by
+// the words one at a time, and rank what comes back by how much of it matches.
+const NOISE = new Set(['the', 'and', 'for', 'with', 'per', 'pkg', 'box', 'each', 'npt', 'mnpt', 'fnpt', 'inch', 'feet']);
+
+/** Part-number pieces (with a digit, 4+ letters/digits) in a few spellings, and the plain words. */
+function searchTerms(q) {
+    const tokens = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const parts = [];
+    const words = [];
+    for (const t of tokens) {
+        const alnum = t.replace(/[^a-z0-9]/g, '');
+        if (/\d/.test(t)) {
+            if (alnum.length >= 4) {
+                const pieces = t.split(/[^a-z0-9]+/).filter(Boolean);
+                for (const v of [t, alnum, pieces.join('-'), pieces.join('.'), pieces.join(' ')]) if (v && !parts.includes(v)) parts.push(v);
+            }
+        } else if (/^[a-z]+$/.test(alnum) && alnum.length >= 3 && !NOISE.has(alnum)) {
+            if (!words.includes(alnum)) words.push(alnum);
+        }
+    }
+    return { parts, words };
+}
+
+/** How well an item matches: a part-number hit counts most, then each word found. */
+function matchScore(item, terms) {
+    const sku = String(item.sku || '').toLowerCase();
+    const skuKey = sku.replace(/[^a-z0-9]/g, '');
+    const name = String(item.name || '').toLowerCase();
+    let score = 0;
+    if (terms.parts.some(p => sku.includes(p) || skuKey.includes(p.replace(/[^a-z0-9]/g, '')))) score += 10;
+    for (const w of terms.words) if (name.includes(w) || sku.includes(w)) score += 1;
+    return score;
+}
+
+/** Best matches first, nothing that matched nothing, at most `limit`. */
+function rankMatches(items, terms, limit = 20) {
+    const seen = new Set();
+    return (items || [])
+        .filter(i => i && !seen.has(i.id) && seen.add(i.id))
+        .map(i => ({ i, s: matchScore(i, terms) }))
+        .filter(x => x.s > 0)
+        .sort((a, b) => b.s - a.s || String(a.i.name || '').localeCompare(String(b.i.name || '')))
+        .slice(0, limit)
+        .map(x => x.i);
+}
+
+// ----------------------------------------------------------------------------
 // Photos
 // ----------------------------------------------------------------------------
 
@@ -215,6 +266,6 @@ async function productsFor(rows) {
 module.exports = {
     BUCKET, MAX_PHOTOS, PHOTO_BYTES, STATUSES, RECEIVED_VIA, COLUMNS, FALLBACK_INBOX,
     clean, isEmail, missingTable, refOf, normalizeRequest,
-    distributorFor, inboxOf, inboxForCompany, inboxForRequest, activeLocations, saveInbox,
+    distributorFor, inboxOf, inboxForCompany, inboxForRequest, activeLocations, saveInbox, searchTerms, matchScore, rankMatches,
     checkPhotos, storePhotos, signedPhotos, productsFor
 };

@@ -410,12 +410,28 @@ router.get('/:id/master', requireCanAdd, async (req, res) => {
         const term = IR.clean(req.query.q, 120);
         let items = [];
         if (term.length >= 2) {
-            const { data, error } = await supabaseAdmin.rpc('search_item_library', {
-                p_company_id: row.company_id, p_query: term, p_vendors: null, p_only_new: false,
-                p_limit: 20, p_offset: 0, p_lines: null
-            });
-            if (error) throw error;
-            items = (data || []).map(r => ({
+            const find = async (q, limit = 20) => {
+                const { data, error } = await supabaseAdmin.rpc('search_item_library', {
+                    p_company_id: row.company_id, p_query: q, p_vendors: null, p_only_new: false,
+                    p_limit: limit, p_offset: 0, p_lines: null
+                });
+                if (error) throw error;
+                return data || [];
+            };
+            let found = await find(term);
+            if (!found.length) {
+                // Nothing for the words as typed: try the part number's digits,
+                // then the words one at a time, and keep the best matches.
+                const terms = IR.searchTerms(term);
+                let pool = [];
+                for (const p of terms.parts.slice(0, 5)) { pool = pool.concat(await find(p, 20)); if (pool.length) break; }
+                if (!pool.length) {
+                    const ws = [...terms.words].sort((a, b) => b.length - a.length).slice(0, 4);
+                    for (const w of ws) pool = pool.concat(await find(w, 50));
+                }
+                found = IR.rankMatches(pool, terms, 20);
+            }
+            items = found.map(r => ({
                 id: r.id, sku: r.sku, name: displayName(r.name), brand: r.brand || r.vendor_code || null,
                 barcode: r.barcode || null, unit: r.unit, case_qty: r.case_qty, suggested_price: r.list_price,
                 already_in_catalogue: !!r.already_in_catalogue, existing_product_id: r.existing_product_id || null
@@ -531,12 +547,29 @@ router.get('/products', async (req, res) => {
         if (!(await canSee(req, companyId))) return res.status(403).json({ error: 'Choose one of your customers.' });
         const term = IR.clean(req.query.q, 60).replace(/[%,()*\\]/g, ' ').trim();
         if (term.length < 2) return res.json({ products: [] });
-        const { data, error } = await supabaseAdmin.from('products')
-            .select('id, sku, name, brand, price, price_on_request, is_active')
+        const cols = 'id, sku, name, brand, price, price_on_request, is_active';
+        const { data, error } = await supabaseAdmin.from('products').select(cols)
             .eq('company_id', companyId).eq('is_active', true)
             .or(`name.ilike.%${term}%,sku.ilike.%${term}%`).order('name').limit(20);
         if (error) throw error;
-        res.json({ products: data || [] });
+        let products = data || [];
+        if (!products.length) {
+            // Nothing for the words as typed ("TOP 72.368" is listed as TRG72-368):
+            // any item whose part number or name shares a piece of it, best first.
+            const terms = IR.searchTerms(term);
+            // Only letters, digits and hyphens go into the filter, so nothing a
+            // person types can change its meaning (dots and spaces are left to
+            // the hyphen and run-together spellings searchTerms also makes).
+            const ok = v => /^[a-z0-9-]+$/.test(v);
+            const ors = [...terms.parts.filter(ok).map(p => `sku.ilike.%${p}%`), ...terms.words.filter(ok).map(w => `name.ilike.%${w}%`)];
+            if (ors.length) {
+                const { data: more, error: moreErr } = await supabaseAdmin.from('products').select(cols)
+                    .eq('company_id', companyId).eq('is_active', true).or(ors.join(',')).limit(300);
+                if (moreErr) throw moreErr;
+                products = IR.rankMatches(more, terms, 20);
+            }
+        }
+        res.json({ products });
     } catch (err) {
         console.error('Item request product search error:', err);
         res.status(500).json({ error: 'Could not search the list.' });

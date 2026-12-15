@@ -543,3 +543,70 @@ test('a master item can only be added for a customer this account can see', asyn
     assert.equal((await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB, price: 79.99 })).status, 404);
     assert.equal(fake.db.products.length, 1);
 });
+
+// ---------------------------------------------------------------------------
+// Forgiving search (IR-17, Dec 2026): the shop asked for "TOP 72.368, AIR HOSE
+// 3/8 X 50 X 1/4 MNPT YELLOW"; it is listed as TRG72-368 "Easyflex Hose Yellow
+// 50'", so neither search found it and the request could not be completed.
+// ---------------------------------------------------------------------------
+const HOSE = '55555555-5555-4555-8555-555555555599';
+const LIB_HOSE = '77777777-7777-4777-8777-777777777799';
+function withHose() {
+    reset(); withRequest({ item_name: 'AIR HOSE 3/8 X 50 X 1/4 MNPT YELLOW', part_number: 'TOP 72.368' });
+    fake.db.products.push({ id: HOSE, company_id: CO, sku: 'TRG72-368', name: "Easyflex Hose Yellow 50'", price: 105.99, is_active: true, price_on_request: false },
+        { id: '55555555-5555-4555-8555-555555555598', company_id: CO, sku: 'TRG72-366', name: 'Easyflow Air Hose 3/8in x 35ft', price: 50, is_active: true, price_on_request: false });
+    fake.db.item_library.push({ id: LIB_HOSE, distributor_id: DIST, sku: 'TRG72-368', sku_key: 'TRG72368', name: "Easyflex Hose Yellow 50'",
+        brand: 'Topring', vendor_code: 'TRG', unit: 'EACH', case_qty: 1, list_price: 69.99, is_active: true });
+}
+const onList = (q) => request(app()).get('/api/admin/item-requests/products?' + new URLSearchParams({ company_id: CO, q }).toString());
+
+test('their list: the part number as the shop wrote it finds the item under our part number', async () => {
+    withHose();
+    const r = await onList('TOP 72.368');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.products[0].sku, 'TRG72-368');
+    assert.equal(r.body.products.length, 1, 'only the part-number match, not every hose');
+});
+
+test('their list: the description as the shop wrote it ranks the closest name first', async () => {
+    withHose();
+    const r = await onList('AIR HOSE 3/8 X 50 X 1/4 MNPT YELLOW');
+    assert.ok(r.body.products.length >= 1);
+    assert.ok(r.body.products.some(p => p.sku === 'TRG72-368'));
+    assert.ok(!r.body.products.some(p => p.sku === 'MMM05887'), 'nothing that shares no word');
+});
+
+test('their list: an exact search still works the plain way', async () => {
+    withHose();
+    const r = await onList('Easyflex');
+    assert.deepEqual(r.body.products.map(p => p.sku), ['TRG72-368']);
+});
+
+test('the master list: the shop’s part number finds it and says it is already on their list, so it can be linked', async () => {
+    withHose();
+    const r = await request(app()).get(`${URL7}/master?q=${encodeURIComponent('TOP 72.368')}`);
+    assert.equal(r.status, 200);
+    const hit = r.body.items.find(i => i.id === LIB_HOSE);
+    assert.ok(hit, 'found');
+    assert.equal(hit.already_in_catalogue, true);
+    assert.equal(hit.existing_product_id, HOSE);
+    // ...and linking it lets the request be completed.
+    const a = await request(app()).post(`${URL7}/add-from-master`).send({ library_id: LIB_HOSE });
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    const c = await request(app()).put(URL7).send({ status: 'complete' });
+    assert.equal(c.status, 200, JSON.stringify(c.body));
+});
+
+test('the master list: the description alone still finds it by its words', async () => {
+    withHose();
+    const r = await request(app()).get(`${URL7}/master?q=${encodeURIComponent('AIR HOSE 3/8 X 50 X 1/4 MNPT YELLOW')}`);
+    assert.ok(r.body.items.some(i => i.id === LIB_HOSE));
+});
+
+test('searchTerms: part numbers in several spellings, plain words without the noise', () => {
+    const IRu = require('../utils/item-requests');
+    const t = IRu.searchTerms('TOP 72.368 AIR HOSE 3/8 X 50 MNPT');
+    assert.ok(t.parts.includes('72-368') && t.parts.includes('72368'));
+    assert.deepEqual(t.words, ['top', 'air', 'hose']);
+    assert.ok(!t.parts.includes('3/8') && !t.parts.includes('50'));
+});
