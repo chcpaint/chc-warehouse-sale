@@ -234,11 +234,11 @@
     function requestForm(o) {
     var cos = o.companies || [];
     var m = modalBox('<h3 class="text-xl font-bold mb-1">Enter a request</h3>' +
-            '<p class="text-sm text-gray-500 mb-4">A customer called, emailed, texted or asked in person for an item to be added to their catalog. It joins the list and the request inbox is emailed.</p>' +
+            '<p class="text-sm text-gray-500 mb-4">A customer called, emailed, texted or asked in person for an item to be added to their catalog. It joins the list, and the branch that serves the shop and the request inbox are emailed.</p>' +
             '<div class="grid sm:grid-cols-2 gap-3">' +
             '<div><label for="irn-co" class="block text-sm font-semibold text-gray-700 mb-1">Customer <span class="text-red-600">*</span></label>' +
             '<select id="irn-co" class="w-full border rounded-lg px-3 py-2"><option value="">Choose…</option>' + cos.map(function (c) { return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('') + '</select></div>' +
-            '<div><label for="irn-loc" class="block text-sm font-semibold text-gray-700 mb-1">Shop</label><select id="irn-loc" class="w-full border rounded-lg px-3 py-2"><option value="">Any / not sure</option></select></div>' +
+            '<div><label for="irn-loc" class="block text-sm font-semibold text-gray-700 mb-1">Shop <span class="text-red-600">*</span></label><select id="irn-loc" class="w-full border rounded-lg px-3 py-2"><option value="">Choose the customer first</option></select><p class="text-xs text-gray-500 mt-1">The branch that serves this shop is emailed.</p></div>' +
             '</div>' +
             '<div class="mt-3">' + field('irn-item', 'Item', 'text', 'What they asked for', true) + '</div>' +
             '<div class="grid grid-cols-2 gap-3 mt-3">' + field('irn-part', 'Part number', 'text', '') + field('irn-brand', 'Brand', 'text', '') + '</div>' +
@@ -256,7 +256,10 @@
         var co = m.box.querySelector('#irn-co'), loc = m.box.querySelector('#irn-loc');
         co.addEventListener('change', function () {
             var c = cos.find(function (x) { return x.id === co.value; });
-            loc.innerHTML = '<option value="">Any / not sure</option>' + ((c && c.locations) || []).map(function (l) { return '<option value="' + esc(l.id) + '">' + esc(l.name) + '</option>'; }).join('');
+            var shops = (c && c.locations) || [];
+            loc.innerHTML = (shops.length === 1 ? '' : '<option value="">' + (c ? (shops.length ? 'Choose the shop…' : 'No shops set up') : 'Choose the customer first') + '</option>') +
+                shops.map(function (l) { return '<option value="' + esc(l.id) + '">' + esc(l.name) + '</option>'; }).join('');
+            if (shops.length === 1) loc.value = shops[0].id;
         });
         if (o.companyId && cos.some(function (c) { return c.id === o.companyId; })) {
             co.value = o.companyId; co.dispatchEvent(new Event('change'));
@@ -266,6 +269,7 @@
         m.box.querySelector('[data-ok]').addEventListener('click', async function () {
             var err = m.box.querySelector('[data-err]');
             if (!co.value) { err.textContent = 'Choose the customer.'; err.classList.remove('hidden'); return; }
+            if (!loc.value && loc.options.length > 1) { err.textContent = 'Choose the shop, so the branch that serves it is emailed.'; err.classList.remove('hidden'); loc.focus(); return; }
             var fd = new FormData();
             fd.append('company_id', co.value);
             if (loc.value) fd.append('location_id', loc.value);

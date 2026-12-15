@@ -96,6 +96,10 @@ router.post('/', photosIn, async (req, res) => {
                 .eq('id', locationId).eq('company_id', companyId).maybeSingle();
             if (!data) return res.status(400).json({ error: 'That location is not on this account.' });
             location = data;
+        } else {
+            // A one-shop customer's request is for that shop, so its branch is emailed.
+            const shops = await IR.activeLocations(companyId);
+            if (shops.length === 1) location = shops[0];
         }
 
         // A runaway form or script cannot flood the inbox: 30 requests an hour per company.

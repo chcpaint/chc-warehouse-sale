@@ -251,6 +251,39 @@ test('no shop, a shop with no branch, a switched-off branch, or a failed branch 
     }
 });
 
+test('staff must pick the shop for a customer with several, so a branch is emailed (IR-19)', async () => {
+    reset();
+    const no = await request(app()).post('/api/admin/item-requests').send({ company_id: CO, item_name: 'Wave Wire Thin', received_via: 'phone' });
+    assert.equal(no.status, 400);
+    assert.equal(no.body.code, 'shop_required');
+    assert.equal(rows().length, 0);
+    const ok = await request(app()).post('/api/admin/item-requests').send({ company_id: CO, location_id: LOC3, item_name: 'Wave Wire Thin', received_via: 'phone' });
+    assert.equal(ok.status, 201);
+    await tick();
+    assert.ok(mail.created[0].to.includes('amarbir@chcpaint.com'));
+});
+
+test('a customer with one shop: the request is filed under it without asking, from the console or the store', async () => {
+    reset();
+    fake.db.company_locations = fake.db.company_locations.filter(l => l.id !== LOC3);
+    const staff = await request(app()).post('/api/admin/item-requests').send({ company_id: CO, item_name: 'Tape', received_via: 'phone' });
+    assert.equal(staff.status, 201);
+    assert.equal(rows()[0].location_id, LOC);
+    const store = await request(app()).post('/api/store/concord/item-requests').send({ item_name: 'Gloves' });
+    assert.equal(store.status, 201);
+    assert.equal(rows().find(r => r.item_name === 'Gloves').location_id, LOC);
+    await tick();
+    assert.ok(mail.created.every(m => m.to.includes('gabe@chcpaint.com')));
+});
+
+test('a switched-off shop does not count: one open shop left means that one is used', async () => {
+    reset();
+    fake.db.company_locations.find(l => l.id === LOC3).is_active = false;
+    const r = await request(app()).post('/api/admin/item-requests').send({ company_id: CO, item_name: 'Tape', received_via: 'phone' });
+    assert.equal(r.status, 201);
+    assert.equal(rows()[0].location_id, LOC);
+});
+
 test('with "New item requests" switched off for staff, the branch is not emailed either', async () => {
     reset();
     fake.db.distributors[0].settings.staff_emails = { steps: { item_request: false }, domains: ['chcpaint.com'] };

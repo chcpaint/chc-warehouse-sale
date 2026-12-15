@@ -124,6 +124,16 @@ async function inboxForRequest(companyId, locationId) {
     return forStep(companyId, 'item_request', all);
 }
 
+/**
+ * The customer's open shops, for filling in a request's shop when none was
+ * chosen: a customer with exactly one shop gets that one, so the request still
+ * reaches the branch that serves it (inboxForRequest).
+ */
+async function activeLocations(companyId) {
+    const { data } = await supabaseAdmin.from('company_locations').select('id, name, is_active').eq('company_id', companyId);
+    return (data || []).filter(l => l.is_active !== false).map(l => ({ id: l.id, name: l.name }));
+}
+
 /** Validate and save the inbox list on a distributor. */
 async function saveInbox(distributorId, emails) {
     const list = (Array.isArray(emails) ? emails : String(emails || '').split(/[\s,;]+/))
@@ -205,6 +215,6 @@ async function productsFor(rows) {
 module.exports = {
     BUCKET, MAX_PHOTOS, PHOTO_BYTES, STATUSES, RECEIVED_VIA, COLUMNS, FALLBACK_INBOX,
     clean, isEmail, missingTable, refOf, normalizeRequest,
-    distributorFor, inboxOf, inboxForCompany, inboxForRequest, saveInbox,
+    distributorFor, inboxOf, inboxForCompany, inboxForRequest, activeLocations, saveInbox,
     checkPhotos, storePhotos, signedPhotos, productsFor
 };

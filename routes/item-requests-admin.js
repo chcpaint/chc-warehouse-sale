@@ -272,6 +272,13 @@ router.post('/', photosIn, async (req, res) => {
                 .eq('id', req.body.location_id).eq('company_id', companyId).maybeSingle();
             if (!data) return res.status(400).json({ error: 'That shop is not on this customer.' });
             location = data;
+        } else {
+            // The shop decides which branch is emailed, so staff must name it:
+            // a one-shop customer gets its shop; a customer with several must choose.
+            const shops = await IR.activeLocations(companyId);
+            if (shops.length === 1) location = shops[0];
+            else if (shops.length > 1) return res.status(400).json({ code: 'shop_required',
+                error: 'Choose the shop it is for, so the branch that serves that shop is emailed.' });
         }
 
         const { data: created, error } = await supabaseAdmin.from('item_requests').insert({
