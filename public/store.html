@@ -2432,12 +2432,17 @@
             if (!product) return '';
             const endsAt = new Date(p.ends_at);
             const daysLeft = Math.ceil((endsAt - new Date()) / (1000 * 60 * 60 * 24));
+            // A promo set to run with no end (ends more than a year out) says
+            // "Ongoing" instead of counting thousands of days; one at the
+            // item's regular price shows no "% OFF" or "Save $0.00".
+            const ongoing = daysLeft > 365;
+            const saves = parseFloat(p.savings) > 0;
 
             return `
             <div class="bg-white rounded-xl shadow-sm border border-red-100 hover:shadow-md transition-shadow p-4 fade-in relative overflow-hidden">
-                <div class="absolute top-0 right-0 bg-red-500 text-white text-xs font-bold px-3 py-1 rounded-bl-lg promo-badge">
+                ${saves && p.savings_pct > 0 ? `<div class="absolute top-0 right-0 bg-red-500 text-white text-xs font-bold px-3 py-1 rounded-bl-lg promo-badge">
                     ${p.savings_pct}% OFF
-                </div>
+                </div>` : ''}
                 ${p.is_global ? '<span class="absolute top-0 left-0 bg-yellow-400 text-yellow-900 text-xs font-bold px-2 py-1 rounded-br-lg">GLOBAL</span>' : ''}
                 ${promoImageHtml(p)}
                 <div class="${promoImageUrl(p) ? 'mt-3' : 'mt-6'}">
@@ -2448,10 +2453,11 @@
                 ${product.sku ? `<p class="text-xs text-gray-400 mt-1">SKU: ${escapeHtml(product.sku)}</p>` : ''}
                 <div class="flex items-baseline gap-2 mt-3">
                     <span class="text-2xl font-bold text-red-600">$${parseFloat(p.promo_price).toFixed(2)}</span>
-                    <span class="text-sm text-gray-400 line-through">$${parseFloat(product.price).toFixed(2)}</span>
-                    <span class="text-sm text-green-600 font-semibold">Save $${p.savings}</span>
+                    ${saves ? `<span class="text-sm text-gray-400 line-through">$${parseFloat(product.price).toFixed(2)}</span>
+                    <span class="text-sm text-green-600 font-semibold">Save $${p.savings}</span>` : ''}
                 </div>
-                <p class="text-xs text-gray-400 mt-2"><i class="fas fa-clock mr-1"></i>${daysLeft > 0 ? `${daysLeft} day${daysLeft > 1 ? 's' : ''} left` : 'Ends today!'}</p>
+                ${p.description ? `<p class="text-sm text-gray-600 mt-2">${escapeHtml(p.description)}</p>` : ''}
+                <p class="text-xs text-gray-400 mt-2"><i class="fas fa-clock mr-1"></i>${ongoing ? 'Ongoing' : daysLeft > 0 ? `${daysLeft} day${daysLeft > 1 ? 's' : ''} left` : 'Ends today!'}</p>
                 <button onclick="addToCart('${product.id}')" class="w-full mt-3 bg-red-600 hover:bg-red-700 text-white text-sm py-2 rounded-lg transition-colors">
                     <i class="fas fa-plus mr-1"></i> Add to Cart at Promo Price
                 </button>
