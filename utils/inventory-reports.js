@@ -381,6 +381,12 @@ function valueTrend(ctx) {
     for (const c of ctx.countSessions || []) if (c.status === 'committed' && c.committed_at) { const x = t(c.committed_at); if (x >= start && x <= end) points.add(x); }
     points.add(end);
     const counts = new Set((ctx.countSessions || []).filter(c => c.status === 'committed' && c.committed_at).map(c => t(c.committed_at)));
+    // The first stock-take (the day the shelves were scanned in) is a count too.
+    for (const [loc, sf] of shopFacts(byKey)) {
+        let last = -Infinity;
+        for (const list of byKey.values()) for (const m of list) if (m.location_id === loc && m._t <= sf.openingEnd && m._t > last) last = m._t;
+        if (last > -Infinity && last >= start && last <= end) { points.add(last); counts.add(last); }
+    }
     const rows = [...points].sort((a, b) => a - b).map(x => {
         let value = 0; let units = 0;
         for (const [k, list] of byKey) { const oh = onHandAt(list, x); units += oh; value += oh * (price.get(k) || 0); }
@@ -564,9 +570,9 @@ function minmax(ctx) {
 
 function countVariance(ctx) {
     const price = new Map((ctx.items || []).map(i => [keyOf(i.location_id, i.product_id), num(i.price)]));
+    const inRange = x => (!ctx.from || x >= t(ctx.from)) && (!ctx.to || x <= t(ctx.to));
     const sessions = (ctx.countSessions || []).filter(s => s.status === 'committed' || s.status === 'open')
-        .filter(s => { const x = t(s.committed_at || s.created_at); return (!ctx.from || x >= t(ctx.from)) && (!ctx.to || x <= t(ctx.to)); })
-        .sort((a, b) => t(b.committed_at || b.created_at) - t(a.committed_at || a.created_at));
+        .filter(s => inRange(t(s.committed_at || s.created_at)));
     const linesBy = new Map();
     for (const l of ctx.countLines || []) { if (!linesBy.has(l.session_id)) linesBy.set(l.session_id, []); linesBy.get(l.session_id).push(l); }
     let tl = 0, tv = 0, tg = 0, tlost = 0;
@@ -586,21 +592,68 @@ function countVariance(ctx) {
         const counted = new Set(lines.map(l => l.product_id));
         const skipped = s.scope_type === 'all'
             ? (ctx.items || []).filter(i => i.location_id === s.location_id && !counted.has(i.product_id)).length : null;
-        return { date: isoDay(t(s.committed_at || s.created_at)), name: s.name || 'Count', location_name: s.location_name || '', status: s.status === 'open' ? 'Not finished' : 'Committed',
+        return { _t: t(s.committed_at || s.created_at), date: isoDay(t(s.committed_at || s.created_at)), name: s.name || 'Count', location_name: s.location_name || '', status: s.status === 'open' ? 'Not finished' : 'Committed',
             lines: lines.length, not_counted: skipped, off, accuracy: lines.length ? r1((lines.length - off) / lines.length * 100) : null,
             units_gained: r1(gainU), units_lost: r1(lossU), value_gained: r2(gain), value_lost: r2(loss), net_value: r2(gain - loss) };
     });
+
+    // Counts that are not count sessions. (1) The first stock-take: a shop's
+    // first day of scanning everything in, which the ledger records as
+    // receiving. (2) Count fixes made from Scan issues, a few items at a time.
+    const byKey = indexMovements(ctx.movements);
+    const shops = shopFacts(byKey);
+    const locName = new Map((ctx.items || []).map(i => [i.location_id, i.location_name || '']));
+    const opening = new Map(); const fixes = new Map();
+    for (const list of byKey.values()) for (const m of list) {
+        const shop = shops.get(m.location_id);
+        if (shop && m._t <= shop.openingEnd && ['receive', 'seed', 'count'].includes(m.movement_type)) {
+            const k = m.location_id;
+            if (!opening.has(k)) opening.set(k, { _t: m._t, location_id: k, products: new Set(), units: 0, value: 0, who: m.actor_label || '' });
+            const o = opening.get(k); o.products.add(m.product_id); o.units += m.qty_change; o.value += m.qty_change * (price.get(keyOf(k, m.product_id)) || 0);
+            if (m._t > o._t) o._t = m._t;
+        } else if (m.movement_type === 'count' && m.source_doc_type === 'scan_exception') {
+            const k = m.location_id + '|' + isoDay(m._t);
+            if (!fixes.has(k)) fixes.set(k, { _t: m._t, location_id: m.location_id, n: 0, gainU: 0, lossU: 0, gain: 0, loss: 0, who: new Set() });
+            const f = fixes.get(k); f.n++; if (m._t > f._t) f._t = m._t;
+            const p = price.get(keyOf(m.location_id, m.product_id)) || 0;
+            if (m.qty_change > 0) { f.gainU += m.qty_change; f.gain += m.qty_change * p; } else { f.lossU += -m.qty_change; f.loss += -m.qty_change * p; }
+            if (m.actor_label) f.who.add(m.actor_label);
+        }
+    }
+    for (const o of opening.values()) {
+        if (!inRange(o._t)) continue;
+        rows.push({ _t: o._t, date: isoDay(o._t), name: 'First stock-take (scanned in)', location_name: locName.get(o.location_id) || '', status: 'Opening count',
+            lines: o.products.size, not_counted: null, off: null, accuracy: null, units_gained: r1(o.units), units_lost: 0, value_gained: r2(o.value), value_lost: 0, net_value: r2(o.value) });
+    }
+    for (const f of fixes.values()) {
+        if (!inRange(f._t)) continue;
+        tg += f.gain; tlost += f.loss;
+        rows.push({ _t: f._t, date: isoDay(f._t), name: 'Count fixes from Scan issues' + (f.who.size ? ' (' + [...f.who].join(', ') + ')' : ''), location_name: locName.get(f.location_id) || '', status: 'Count fix',
+            lines: f.n, not_counted: null, off: f.n, accuracy: null, units_gained: r1(f.gainU), units_lost: r1(f.lossU), value_gained: r2(f.gain), value_lost: r2(f.loss), net_value: r2(f.gain - f.loss) });
+    }
+    rows.sort((a, b) => b._t - a._t);
+    for (const r of rows) delete r._t;
+
     const detail = [];
     for (const s of sessions) for (const l of linesBy.get(s.id) || []) {
         const v = l.variance != null ? num(l.variance) : num(l.counted_qty) - num(l.expected_qty);
         if (!v) continue;
         const p = price.get(keyOf(s.location_id, l.product_id)) || 0;
-        detail.push({ date: isoDay(t(s.committed_at || s.created_at)), count: s.name || 'Count', sku: l.sku || '', name: l.name || '', expected: num(l.expected_qty), counted: num(l.counted_qty), variance: v, value: r2(v * p), counted_by: l.counted_by || '' });
+        detail.push({ date: isoDay(t(s.committed_at || s.created_at)), count: s.name + (s.status === 'open' ? ' (not finished)' : ''), sku: l.sku || '', name: l.name || '', expected: num(l.expected_qty), counted: num(l.counted_qty), variance: v, value: r2(v * p), counted_by: l.counted_by || '' });
     }
-    const notes = ['Record accuracy = share of items counted that matched the system exactly (the standard "inventory record accuracy"). Gains usually mean stock arrived without being received; losses mean usage or shrink that was not recorded.'];
+    const committed = sessions.filter(s => s.status === 'committed').length;
+    const openOnes = sessions.filter(s => s.status === 'open');
+    const stockTakes = rows.filter(r => r.status === 'Opening count').length;
+    const notes = [];
+    for (const s of openOnes) {
+        notes.push(`The ${isoDay(t(s.created_at))} count ("${s.name || 'Count'}", ${(linesBy.get(s.id) || []).length} items) is not finished: it has not changed any stock and is not in the usage, turnover or value reports yet. Open Inventory → Count and press Commit to bring it in. Until then it is shown here for reference only and left out of the totals.`);
+    }
+    notes.push('Record accuracy = share of items counted that matched the system exactly (the standard "inventory record accuracy"). Gains usually mean stock arrived without being received; losses mean usage or shrink that was not recorded.');
+    if (stockTakes) notes.push('The first stock-take is the day the shelves were first scanned in. It sets the starting stock, so it has no accuracy figure.');
     notes.push('"Not counted" (full counts only) = tracked items nobody scanned in that count. Their on-hand is left exactly as it was; nothing is zeroed. Add them to the count by typing the SKU if they are on the shelf.');
-    if (sessions.some(s => s.status === 'open')) notes.push('A count that is not finished yet is shown for reference; it has not changed any stock and is left out of the totals.');
-    return { tiles: [{ label: 'Record accuracy', value: tl ? r1((tl - tv) / tl * 100) : '—', pct: !!tl }, { label: 'Counts committed', value: sessions.filter(s => s.status === 'committed').length },
+    return { tiles: [
+        { label: 'Counts', value: committed + stockTakes + openOnes.length, hint: [stockTakes ? `${stockTakes} first stock-take` : '', `${committed} committed`, openOnes.length ? `${openOnes.length} not finished` : ''].filter(Boolean).join(' · ') },
+        { label: 'Record accuracy', value: tl ? r1((tl - tv) / tl * 100) : '—', pct: !!tl, hint: 'committed counts' },
         { label: 'Value gained', value: r2(tg), money: true }, { label: 'Value lost', value: r2(tlost), money: true }],
         notes, columns: [col('date', 'Date'), col('name', 'Count'), ...(ctx.multiShop ? [col('location_name', 'Shop')] : []), col('status', 'Status', { pill: true }),
             col('lines', 'Items', { num: true }), col('not_counted', 'Not counted', { num: true }), col('off', 'Off', { num: true }), col('accuracy', 'Accuracy %', { num: true, pct: true }),

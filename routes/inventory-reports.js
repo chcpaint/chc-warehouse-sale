@@ -84,7 +84,7 @@ const NEEDS = {
     turnover: ['movements', 'orders', 'counts'],
     abc: ['movements', 'orders', 'counts'],
     minmax: ['movements', 'orders', 'counts'],
-    count_variance: ['counts', 'count_lines'],
+    count_variance: ['movements', 'counts', 'count_lines'],
     unreceived: ['movements', 'orders'],
     movements: ['movements']
 };

@@ -189,6 +189,23 @@ test('count variance: accuracy, gains and losses, open counts kept out of totals
     assert.equal(rep.detail.rows.length, 2);
 });
 
+test('count reporting: the first stock-take, unfinished counts and Scan-issue fixes all show (Concord, Dec 2026)', () => {
+    const d = countingShop();
+    d.movements.push(mv(P3, '2026-11-24T15:00:00Z', 'count', 1, 3, { source_doc_type: 'scan_exception', actor_label: 'Nicolas' }));
+    const rep = R.buildReport('count_variance', d);
+    assert.equal(rep.tiles[0].label, 'Counts');
+    assert.equal(rep.tiles[0].value, 4, 'first stock-take + two committed + one not finished');
+    assert.match(rep.tiles[0].hint, /1 first stock-take · 2 committed · 1 not finished/);
+    const first = rep.rows.find(r => r.status === 'Opening count');
+    assert.equal(first.date, '2026-11-12'); assert.equal(first.lines, 2); assert.equal(first.units_gained, 3);
+    const fix = rep.rows.find(r => r.status === 'Count fix');
+    assert.equal(fix.lines, 1); assert.match(fix.name, /Nicolas/);
+    assert.ok(rep.notes[0].includes('not finished') && rep.notes[0].includes('Commit'));
+    assert.deepEqual(rep.rows.map(r => r.date), [...rep.rows.map(r => r.date)].sort().reverse(), 'newest first');
+    const trend = R.buildReport('value_trend', d);
+    assert.equal(trend.rows[0].point, 'Count', 'the first stock-take is a count point');
+});
+
 test('purchases not received: tracked items only, after inventory began, not received against', () => {
     const rep = R.buildReport('unreceived', countingShop());
     assert.ok(!rep.rows.some(r => r.date === '2026-10-01'), 'before inventory began');
