@@ -830,6 +830,7 @@
         RAI.mountScanIssues();
         RAI.applyFeatureSwitches();
         RAI.setScanMode('consume');
+        RAI.restoreBasket();
         RAI.showInvView('scan');
         RAI.installWedgeListener();
         RAI.installPwa();
@@ -2130,7 +2131,53 @@
         RAI.focusScanInput();
     }
 
+    // ------------------------------------------------------------
+    // UNPOSTED SCANS SURVIVE A CLOSED TAB
+    //
+    // Scans sit on the "Ready to post" list until Post is pressed. On Dec 9
+    // 2026 a whole count at Concord was scanned and never posted -- the tab
+    // was closed and only the failed scans (kept server-side in Scan issues)
+    // survived. Now the list is kept on this device until it is posted or
+    // cleared, comes back when the page is opened again, and leaving the page
+    // with unposted scans asks first.
+    // ------------------------------------------------------------
+    RAI.basketKey = function () {
+        return 'rai_basket:' + (RAI.ctx && RAI.ctx.slug || '') + ':' + RAI.invLocationId();
+    };
+    RAI.saveBasket = function () {
+        if (!inv.basketRestored) return;      // never wipe a saved list before it has been read back
+        try {
+            if (inv.basket.length) {
+                localStorage.setItem(RAI.basketKey(), JSON.stringify({ mode: inv.mode, at: Date.now(),
+                    lines: inv.basket.map(l => ({ product_id: l.product_id, name: l.name, sku: l.sku, quantity: l.quantity, code: l.code, on_hand: l.on_hand })) }));
+            } else {
+                localStorage.removeItem(RAI.basketKey());
+            }
+        } catch (e) { /* private mode or storage full: the list still works for this visit */ }
+    };
+    RAI.restoreBasket = function () {
+        inv.basketRestored = true;
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(RAI.basketKey()) || 'null'); } catch (e) { saved = null; }
+        if (!saved || !Array.isArray(saved.lines) || !saved.lines.length) return;
+        if (Date.now() - Number(saved.at || 0) > 30 * 864e5) { try { localStorage.removeItem(RAI.basketKey()); } catch (e) { /* ignore */ } return; }
+        if (['consume', 'receive', 'count'].includes(saved.mode)) RAI.setScanMode(saved.mode);
+        inv.basket = saved.lines.filter(l => l && l.product_id);
+        RAI.renderBasket();
+        const when = new Date(Number(saved.at)).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' });
+        const verb = { consume: 'use', receive: 'receive', count: 'count' }[saved.mode] || saved.mode;
+        RAI.renderScanResult(`<div class="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-4">
+            <b>${inv.basket.length} item(s) scanned to ${RAI.esc(verb)} on ${RAI.esc(when)} were never posted.</b>
+            They are back on the list below. Check them and press <b>Post</b>, or clear the list if they are not needed.</div>`);
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('beforeunload', function (e) {
+            if (inv.basket && inv.basket.length) { e.preventDefault(); e.returnValue = ''; }
+        });
+    }
+
     RAI.renderBasket = function () {
+        RAI.saveBasket();
         const el = document.getElementById('inv-basket-list');
         const count = document.getElementById('inv-basket-count');
         const post = document.getElementById('inv-basket-post');
