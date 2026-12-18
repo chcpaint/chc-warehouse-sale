@@ -132,6 +132,9 @@ router.use('/counts', requireFeature('counts', 'Cycle counts'));
 router.use('/transfers', requireFeature('transfers', 'Transfers'));
 router.use('/', require('./inventory-counts'));          // /counts, /transfers
 router.use('/analytics', requireFeature('analytics', 'Usage reports'), require('./inventory-analytics'));
+// Prebuilt inventory reports on the Reports screen (valuation, reorder, usage,
+// turnover, ABC, dead stock, count accuracy...). Read-only.
+router.use('/reports', require('./inventory-reports'));
 // Scans that found nothing, kept with a reason (migration 067).
 router.use('/scan-exceptions', require('./scan-exceptions-store'));
 
