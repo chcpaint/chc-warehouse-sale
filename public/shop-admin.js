@@ -21,7 +21,6 @@
     let info = null;            // GET /manage
     let tab = 'people';
     let stockLoc = null;
-    let lastLink = null;        // a new tablet link, shown once
 
     const TABS = [
         ['people', 'fa-users', 'People'],
@@ -281,68 +280,29 @@
         const r = await m('/kiosks');
         if (!r.ok) { main().innerHTML = note('err', r.data.error || 'Could not load your kiosks.'); return; }
         const d = r.data;
-        const orderReady = d.ordering && d.ordering.enabled && d.ordering.available;
-        const devices = (d.devices || []).filter(x => x.is_active);
-        const link = lastLink; lastLink = null;
         main().innerHTML = `
             <h4>Kiosks</h4>
-            <p class="sa-lead">A kiosk is a tablet at the paint cage or stock room. People scan their ID badge, then what they take, and stock comes off. Switch scanning out, ordering or receiving on or off for each tablet. ${orderReady ? '' : 'Ordering from tablets is set up by CHC; ask your rep to switch it on.'}${d.ordering && d.ordering.needs_badge && orderReady ? ' The tablet asks for an ID badge before ordering, so every order names who placed it.' : ''}</p>
+            <p class="sa-lead">A kiosk is a tablet at the paint cage or stock room. Every tablet is listed below by shop, with an On/Off switch for each job it does: scan out, place stock orders, receive deliveries. The preview shows exactly what each tablet will show.</p>
             <div id="sa-flash">${msg ? note(msg[0], msg[1]) : ''}</div>
-            ${link ? `<div class="sa-note info"><b>Open this link on the tablet now.</b> For safety it is not shown again; if it is lost, make a new link.<div class="sa-link">${esc(link)}</div><button class="sa-btn sm" id="sa-copy">Copy link</button></div>` : ''}
-            <div class="sa-scroll"><table class="sa-t"><thead><tr><th>Tablet</th><th>Shop</th><th>Last used</th><th>Scan out</th><th>Order</th><th>Receive</th><th></th></tr></thead><tbody>
-            ${devices.map(x => `<tr>
-                <td><b>${esc(x.name)}</b></td><td>${esc(x.location_name || '')}</td>
-                <td class="sa-muted">${x.last_seen_at ? esc(new Date(x.last_seen_at).toLocaleString()) : 'Not yet'}</td>
-                <td>${toggle(x.allow_scan, `data-dev="${x.id}" data-f="allow_scan"`, false, 'Scan out on ' + x.name)}</td>
-                <td>${toggle(x.allow_order && orderReady, `data-dev="${x.id}" data-f="allow_order"`, !orderReady, 'Ordering on ' + x.name)}</td>
-                <td>${toggle(!!x.allow_receive, `data-dev="${x.id}" data-f="allow_receive"`, false, 'Receiving on ' + x.name)}</td>
-                <td style="text-align:right;white-space:nowrap"><button class="sa-btn sm" data-relink="${x.id}" data-name="${esc(x.name)}">New link</button>
-                    <button class="sa-btn sm dan" data-revoke="${x.id}" data-name="${esc(x.name)}">Switch off</button></td>
-            </tr>`).join('') || '<tr><td colspan="7" class="sa-muted">No tablets yet.</td></tr>'}
-            </tbody></table></div>
-            <form class="sa-card" id="sa-add-dev" style="margin-top:12px"><b>Add a tablet</b><div class="sa-row" style="margin-top:8px">
-                <input class="sa-in" id="sa-d-name" placeholder='Tablet name, e.g. "Paint room tablet"' required maxlength="60" style="flex:1 1 220px" aria-label="Tablet name">
-                ${(d.locations || []).length > 1 ? `<select class="sa-in" id="sa-d-loc" aria-label="Shop">${(d.locations || []).map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('')}</select>` : ''}
-                <button class="sa-btn pri" type="submit">Make a link</button></div></form>
-            ${orderReady ? `<form class="sa-card" id="sa-pass"><b>Order passcode</b> <span class="sa-muted">${d.ordering.passcode_set ? 'Set' + (d.ordering.passcode_changed_by ? ' by ' + esc(d.ordering.passcode_changed_by) : '') + '.' : 'Not set: tablets cannot order until it is.'}</span>
-                <div class="sa-row" style="margin-top:8px"><input class="sa-in" id="sa-pc" inputmode="numeric" autocomplete="off" placeholder="New passcode (numbers)" aria-label="New order passcode"><button class="sa-btn" type="submit">Save passcode</button></div></form>` : ''}
-            <div class="sa-card"><div class="sa-row" style="justify-content:space-between"><b>ID badges</b><button class="sa-btn sm" id="sa-print-badges"><i class="fas fa-print"></i> Print badges</button></div>
+            <div id="sa-ks"></div>
+            <div class="sa-card" style="margin-top:16px"><div class="sa-row" style="justify-content:space-between"><b>ID badges</b><button class="sa-btn sm" id="sa-print-badges"><i class="fas fa-print"></i> Print badges</button></div>
                 <form class="sa-row" id="sa-add-badge" style="margin:8px 0"><input class="sa-in" id="sa-b-name" placeholder="Person’s name" required maxlength="80" style="flex:1 1 200px" aria-label="Person’s name">
                     <select class="sa-in" id="sa-b-trade" aria-label="Trade"><option value="">Trade</option>${(d.trades || []).map(t => `<option>${esc(t)}</option>`).join('')}</select>
                     <button class="sa-btn" type="submit">Add badge</button></form>
                 <table class="sa-t"><tbody>${(d.badges || []).filter(b => b.is_active).map(b => `<tr><td>${esc(b.name)}</td><td class="sa-muted">${esc(b.trade || '')}</td><td class="sa-muted">${esc(b.badge_code)}</td>
                     <td style="text-align:right"><button class="sa-btn sm dan" data-badge-off="${b.id}" data-name="${esc(b.name)}">Remove</button></td></tr>`).join('') || '<tr><td class="sa-muted">No badges yet.</td></tr>'}</tbody></table></div>`;
-        const cp = document.getElementById('sa-copy');
-        if (cp) cp.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(link); cp.textContent = 'Copied'; };
-        main().querySelectorAll('[data-dev]').forEach(b => b.onclick = async () => {
-            const on = b.getAttribute('aria-pressed') === 'true';
-            const x = await m(`/kiosks/devices/${b.dataset.dev}`, { method: 'PUT', body: { [b.dataset.f]: !on } });
-            drawKiosks([x.ok ? 'ok' : 'err', x.data.message || x.data.error]);
-        });
-        main().querySelectorAll('[data-relink]').forEach(b => b.onclick = async () => {
-            if (!confirm(`Make a new link for ${b.dataset.name}? The old link stops working at once.`)) return;
-            const x = await m(`/kiosks/devices/${b.dataset.relink}/regenerate`, { method: 'POST' });
-            if (x.ok) lastLink = x.data.link;
-            drawKiosks([x.ok ? 'ok' : 'err', x.data.message || x.data.error]);
-        });
-        main().querySelectorAll('[data-revoke]').forEach(b => b.onclick = async () => {
-            if (!confirm(`Switch off ${b.dataset.name}? Its link stops working at once. Its history is kept.`)) return;
-            const x = await m(`/kiosks/devices/${b.dataset.revoke}`, { method: 'DELETE' });
-            drawKiosks([x.ok ? 'ok' : 'err', x.data.message || x.data.error]);
-        });
-        document.getElementById('sa-add-dev').onsubmit = async e => {
-            e.preventDefault();
-            const ls = document.getElementById('sa-d-loc');
-            const x = await m('/kiosks/devices', { method: 'POST', body: { name: document.getElementById('sa-d-name').value, location_id: ls ? ls.value : (d.locations[0] && d.locations[0].id) } });
-            if (x.ok) lastLink = x.data.link;
-            drawKiosks([x.ok ? 'ok' : 'err', x.data.message || x.data.error]);
-        };
-        const pf = document.getElementById('sa-pass');
-        if (pf) pf.onsubmit = async e => {
-            e.preventDefault();
-            const x = await m('/kiosks/order-passcode', { method: 'PUT', body: { passcode: document.getElementById('sa-pc').value } });
-            drawKiosks([x.ok ? 'ok' : 'err', x.data.message || x.data.error]);
-        };
+
+        // The same Kiosk setup screen CHC's console uses (public/kiosk-setup.js).
+        const host = document.getElementById('sa-ks');
+        if (!window.KioskSetup) { host.innerHTML = note('err', 'The kiosk setup screen did not load. Reload the page.'); }
+        else {
+            const ks = KioskSetup.mount({
+                el: host,
+                api: (path, method, body) => m('/kiosks' + path, { method: method || 'GET', body }),
+                reload: async () => { const x = await m('/kiosks'); if (x.ok) ks.render(x.data); }
+            });
+            ks.render(d);
+        }
         document.getElementById('sa-add-badge').onsubmit = async e => {
             e.preventDefault();
             const x = await m('/kiosks/badges', { method: 'POST', body: { name: document.getElementById('sa-b-name').value, trade: document.getElementById('sa-b-trade').value || null } });

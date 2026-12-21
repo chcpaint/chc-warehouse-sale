@@ -19,6 +19,7 @@ const { requireCompanyAccess } = require('../middleware/auth');
 const { isValidUUID, stripHtml } = require('../utils/sanitize');
 const { toSvg } = require('../utils/barcode-128');
 const { moduleEnabled, withModule } = require('../utils/modules');
+const { inventorySettings } = require('../utils/inventory');
 const {
     TRADES,
     newBadgeCode,
@@ -148,6 +149,12 @@ router.get('/', async (req, res) => {
             inventory_enabled: moduleEnabled(company.settings, 'inventory'),
             options: scanOutOptions(company.settings),
             ordering: orderingOut(company.settings, access),
+            // Receiving at a tablet works against CHC orders when the store's own
+            // Receiving switch is on; otherwise it takes plain receipts only.
+            receiving: { against_orders: inventorySettings(company.settings).features.receiving !== false },
+            // Who is looking: the Kiosk setup screen hides what CHC keeps for itself.
+            scope: req.kioskCompanyId ? 'store' : 'chc',
+            locked_location: onlyLoc,
             trades: TRADES,
             locations: (locations || []).filter(l => !onlyLoc || l.id === onlyLoc),
             devices: (devices || []).filter(inScope).map(d => ({

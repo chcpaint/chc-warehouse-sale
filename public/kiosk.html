@@ -1536,7 +1536,7 @@
             if (nr !== cfg.require_badge) { cfg.require_badge = nr; resetToStart(); }
           }
         }).catch(function () {});
-      }, 5 * 60 * 1000);
+      }, 30 * 1000);   // switches changed in Kiosk setup show here within a minute
     }).catch(function () {
       fatal('Can’t reach the server', 'Check the tablet’s Wi-Fi, then reload this page.');
     });

@@ -554,16 +554,51 @@ test('the passcode is never kept in company settings, where the storefront would
     }
 });
 
-test('console panel: ordering controls exist, never touch sign-in settings, and ids line up', () => {
+test('Kiosk setup screen: ordering, passcode and tablet switches live on one screen, never sign-in settings', () => {
     const html = fs.readFileSync(path.join(ROOT, 'admin/index.html'), 'utf8');
-    const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map(m => m[1]));
-    for (const id of ['so-order-on', 'so-order-name', 'so-order-email', 'so-pass-new', 'so-pass-status', 'so-pass-remove', 'so-order-hint', 'so-order-na'])
-        assert.ok(ids.has(id), `missing #${id}`);
-    const js = html.slice(html.indexOf('async function soSaveOrdering'), html.indexOf('function soShowLink'));
-    assert.ok(js.includes("'/ordering'") && js.includes("'/order-passcode'"));
-    assert.ok(!/access_code|individual|activity/.test(js.replace(/available|unavailable/g, '')), 'no sign-in settings');
+    const js = fs.readFileSync(path.join(ROOT, 'public/kiosk-setup.js'), 'utf8');
+    // One screen, loaded by both the console and the customer's Manage screen.
+    assert.ok(html.includes('<script src="/kiosk-setup.js" defer></script>') && html.includes('id="so-setup"'));
+    assert.ok(fs.readFileSync(path.join(ROOT, 'public/store.html'), 'utf8').includes('<script src="/kiosk-setup.js"></script>'));
+    assert.ok(fs.readFileSync(path.join(ROOT, 'public/shop-admin.js'), 'utf8').includes('KioskSetup.mount'));
+    for (const call of ["'/ordering'", "'/order-passcode'", "'/settings'", "'/devices'"]) assert.ok(js.includes(call), call);
+    for (const f of ['allow_scan', 'allow_order', 'allow_receive']) assert.ok(js.includes(f), f);
+    assert.ok(!/access_code|individual_login|require_individual/.test(js), 'no sign-in settings');
     // The passcode box is a password field, so it is not shown on screen.
-    assert.match(html, /id="so-pass-new" type="password"/);
+    assert.match(js, /id="ks-pass" type="password"/);
+    // The old scattered controls are gone.
+    assert.ok(!html.includes('id="so-order-on"') && !html.includes('function soSaveOrdering'));
+});
+
+test('Kiosk setup screen: what a tablet shows, and why a switched-on job is not showing', () => {
+    const vm = require('node:vm');
+    const ctx = { window: {}, document: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'public/kiosk-setup.js'), 'utf8'), ctx);
+    const { effective, PRESETS } = ctx.window.KioskSetup;
+    const dev = { allow_scan: true, allow_order: true, allow_receive: true };
+    const ready = { ordering: { enabled: true, passcode_set: true, ready: true } };
+    assert.deepEqual({ ...effective(dev, ready) }, { scan: true, order: true, receive: true, orderWhy: null });
+    const off = effective(dev, { ordering: { enabled: false, passcode_set: true, ready: false } });
+    assert.equal(off.order, false);
+    assert.match(off.orderWhy, /off for the whole company/);
+    assert.match(effective(dev, { ordering: { enabled: true, passcode_set: false, ready: false } }).orderWhy, /No order passcode/);
+    assert.equal(effective({ ...dev, allow_order: false }, { ordering: {} }).orderWhy, null, 'a switched-off job needs no reason');
+    assert.deepEqual(JSON.parse(JSON.stringify(PRESETS.map(p => p.label))), ['Scan out only', 'Scan out + Order', 'Scan out + Receive', 'All three', 'Order + Receive']);
+});
+
+test('console: the setup screen is told whether tablets receive against CHC orders, and who is looking', async () => {
+    await seed();
+    let r = await request(adminApp()).get(A);
+    assert.deepEqual(r.body.receiving, { against_orders: true });
+    assert.equal(r.body.scope, 'chc');
+    fake.db.companies[0].settings.inventory.features = { receiving: false };
+    r = await request(adminApp()).get(A);
+    assert.deepEqual(r.body.receiving, { against_orders: false });
+});
+
+test('a tablet picks up changes made in Kiosk setup within a minute', () => {
+    const html = fs.readFileSync(path.join(ROOT, 'public/kiosk.html'), 'utf8');
+    assert.match(html, /\}, 30 \* 1000\);/);
 });
 
 test('the kiosk keeps the screen on while it is open, and asks again when it comes back', () => {

@@ -15,6 +15,7 @@
     <script src="/ordering-rules.js" defer></script>
     <script src="/date-filter.js" defer></script>
     <script src="/item-requests.js" defer></script>
+    <script src="/kiosk-setup.js" defer></script>
     <style>
         .sidebar-link.active { background: rgba(59, 130, 246, 0.1); color: #2563eb; border-right: 3px solid #2563eb; }
         .fade-in { animation: fadeIn 0.3s ease; }
@@ -1914,96 +1915,20 @@
     </div>
 
     <div id="scanout-modal" class="hidden fixed inset-0 modal-backdrop z-50 flex items-center justify-center p-4" style="z-index:60">
-        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6">
+        <div class="bg-gray-50 rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-6">
             <div class="flex justify-between items-center mb-2">
-                <h3 class="text-xl font-bold"><i class="fas fa-barcode text-blue-500 mr-2"></i> Scan-out kiosk — <span id="so-company-name"></span></h3>
+                <h3 class="text-xl font-bold"><i class="fas fa-tablet-screen-button text-blue-500 mr-2"></i> Kiosk setup — <span id="so-company-name"></span></h3>
                 <button onclick="hideModal('scanout-modal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times"></i></button>
             </div>
             <p class="text-sm text-gray-500 mb-4">
-                A tablet at the stock room or cage. People scan an ID badge, scan what they take, and confirm.
-                No login, and nothing else in the console is reachable from it.
+                Every tablet at this company, by location. Switch each tablet&rsquo;s jobs on or off &mdash; Scan out, Place stock order, Receive stock &mdash;
+                and see exactly what it will show. Tablets have no login, and nothing else in the console is reachable from them.
             </p>
 
             <div id="so-off" class="hidden bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-3 text-sm mb-4"></div>
 
-            <!-- ID badge on/off -->
-            <div class="bg-gray-50 rounded-lg p-4 mb-5">
-                <label class="flex items-start gap-3 cursor-pointer">
-                    <input type="checkbox" id="so-require-badge" onchange="soSaveOptions('require')" class="mt-1 w-4 h-4 rounded border-gray-300 text-blue-600">
-                    <span>
-                        <span class="font-semibold text-gray-800 block">Ask people to scan their ID badge first</span>
-                        <span id="so-require-hint" class="text-sm text-gray-500"></span>
-                    </span>
-                </label>
-                <div class="mt-3 flex flex-wrap items-end gap-3">
-                    <div>
-                        <label for="so-idle" class="block text-xs font-semibold text-gray-600 mb-1">Clear an unconfirmed session after (seconds)</label>
-                        <input type="number" id="so-idle" min="20" max="600" step="5" class="px-3 py-2 border rounded-lg text-sm w-32">
-                    </div>
-                    <button onclick="soSaveOptions('idle')" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">Save</button>
-                </div>
-            </div>
-
-            <!-- Stock ordering from the tablet -->
-            <div class="bg-gray-50 rounded-lg p-4 mb-5">
-                <h4 class="font-bold text-gray-800 mb-1"><i class="fas fa-cart-shopping text-green-600 mr-2"></i>Stock ordering from the tablet</h4>
-                <p class="text-sm text-gray-500 mb-3">Adds a large green &ldquo;Place Stock Order&rdquo; bar to the tablet. A manager enters the order passcode, scans items into an order and sends it. Staff scanning out never see the order screen.</p>
-                <div id="so-order-na" class="hidden bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-3 text-sm mb-3"></div>
-                <label class="flex items-start gap-3 cursor-pointer mb-3">
-                    <input type="checkbox" id="so-order-on" onchange="soSaveOrdering('toggle')" class="mt-1 w-4 h-4 rounded border-gray-300 text-green-600">
-                    <span>
-                        <span class="font-semibold text-gray-800 block">Allow stock orders from the tablet</span>
-                        <span id="so-order-hint" class="text-sm text-gray-500"></span>
-                    </span>
-                </label>
-                <div class="flex flex-wrap items-end gap-3 mb-3">
-                    <div>
-                        <label for="so-order-name" class="block text-xs font-semibold text-gray-600 mb-1">Default order contact name</label>
-                        <input id="so-order-name" maxlength="80" placeholder="Stock room" class="px-3 py-2 border rounded-lg text-sm w-56">
-                    </div>
-                    <div>
-                        <label for="so-order-email" class="block text-xs font-semibold text-gray-600 mb-1">Default order contact email</label>
-                        <input id="so-order-email" type="email" maxlength="120" placeholder="stock@yourshop.com" class="px-3 py-2 border rounded-lg text-sm w-64">
-                    </div>
-                    <button onclick="soSaveOrdering('contact')" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">Save</button>
-                </div>
-                <div class="border-t pt-3">
-                    <p class="text-sm font-semibold text-gray-800">Order passcode: <span id="so-pass-status" class="font-normal text-gray-600"></span></p>
-                    <p class="text-xs text-gray-500 mb-2">Give it only to the people at the company who may place orders. They can change it themselves from the tablet&rsquo;s order screen. If it is lost, set a new one here.</p>
-                    <div class="flex flex-wrap items-end gap-3">
-                        <div>
-                            <label for="so-pass-new" class="block text-xs font-semibold text-gray-600 mb-1">New passcode (6&ndash;12 digits)</label>
-                            <input id="so-pass-new" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" class="px-3 py-2 border rounded-lg text-sm w-44 font-mono" onkeydown="if(event.key==='Enter')soSetPasscode()">
-                        </div>
-                        <button onclick="soSetPasscode()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">Set passcode</button>
-                        <button id="so-pass-remove" onclick="soRemovePasscode()" class="text-sm text-red-600 hover:text-red-800 px-2 py-2">Remove passcode</button>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Tablets -->
-            <h4 class="font-bold text-gray-800 mb-1"><i class="fas fa-tablet-screen-button text-blue-500 mr-2"></i>Tablets</h4>
-            <p class="text-sm text-gray-500 mb-3">Each tablet opens its own private link. Anyone holding the link can use that tablet&rsquo;s switches at that location, so keep it on the tablet. Tick what each tablet may do: scan out, order (behind the passcode) and receive deliveries into stock (off until ticked). Switch a tablet off here and its link stops working at once.</p>
-            <div id="so-link-box" class="hidden mb-3 border-2 border-green-500 bg-green-50 rounded-lg p-3">
-                <p class="text-sm font-semibold text-green-800 mb-1" id="so-link-title">Copy this link now</p>
-                <p class="text-xs text-green-800 mb-2">Open it on the tablet and bookmark it. For safety it is not shown again.</p>
-                <div class="flex gap-2">
-                    <input id="so-link" readonly class="flex-1 px-3 py-2 border rounded-lg text-xs font-mono bg-white" onclick="this.select()">
-                    <button onclick="soCopyLink()" class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">Copy</button>
-                </div>
-            </div>
-            <div id="so-devices" class="space-y-2 mb-3"></div>
-            <div class="flex flex-wrap items-end gap-3 mb-6">
-                <div>
-                    <label for="so-dev-name" class="block text-xs font-semibold text-gray-600 mb-1">Tablet name</label>
-                    <input id="so-dev-name" maxlength="60" placeholder="Paint room tablet" class="px-3 py-2 border rounded-lg text-sm w-56">
-                </div>
-                <div>
-                    <label for="so-dev-loc" class="block text-xs font-semibold text-gray-600 mb-1">Location</label>
-                    <select id="so-dev-loc" class="px-3 py-2 border rounded-lg text-sm w-56"></select>
-                </div>
-                <button onclick="soAddDevice()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">Add tablet</button>
-            </div>
+            <!-- Kiosk setup: every tablet, by location, with its switches (public/kiosk-setup.js) -->
+            <div id="so-setup" class="mb-6"></div>
 
             <!-- Roster -->
             <h4 class="font-bold text-gray-800 mb-1"><i class="fas fa-id-badge text-blue-500 mr-2"></i>People and ID badges</h4>
@@ -2079,10 +2004,10 @@
 
             <div class="mt-4 flex items-center justify-between gap-4 border rounded-lg px-4 py-3 bg-gray-50">
                 <div>
-                    <p class="font-semibold text-gray-800"><i class="fas fa-barcode text-blue-500 mr-2"></i>Set up the scan-out kiosk</p>
-                    <p class="text-sm text-gray-500">Tablets, the people with ID badges, and the "scan an ID first" switch. Needs the Scan-out kiosk module on.</p>
+                    <p class="font-semibold text-gray-800"><i class="fas fa-tablet-screen-button text-blue-500 mr-2"></i>Kiosk setup: tablets, ordering and receiving</p>
+                    <p class="text-sm text-gray-500">Every tablet by location, with On/Off switches for Scan out, Place stock order and Receive stock, the order passcode, and the people with ID badges. Needs the Scan-out kiosk module on.</p>
                 </div>
-                <button onclick="openScanOutModal()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold whitespace-nowrap">Open</button>
+                <button onclick="openScanOutModal()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold whitespace-nowrap">Open kiosk setup</button>
             </div>
 
             <div class="mt-5 pt-5 border-t">
@@ -5333,6 +5258,7 @@
                     <button onclick="openFeesModal('${c.id}', '${esc(c.name).replace(/'/g, "\\'")}')" class="text-emerald-600 hover:text-emerald-800 text-sm mr-3" title="Delivery fee, fuel surcharge &amp; rebate rules"><i class="fas fa-percent"></i></button>
                     <button onclick="openOrderingRules('${c.id}', '${esc(c.name).replace(/'/g, "\\'")}')" class="text-amber-600 hover:text-amber-800 text-sm mr-3" title="Ordering rules &amp; approval passcodes (order limit, stock limit, on hold, items that need a manager)"><i class="fas fa-user-shield"></i></button>
                     <button onclick="openModulesModal('${c.id}', '${esc(c.name).replace(/'/g, "\\'")}')" class="${c.settings?.inventory?.enabled ? 'text-green-600 hover:text-green-800' : 'text-gray-300 hover:text-gray-500'} text-sm mr-3" title="Modules this customer has"><i class="fas fa-boxes-stacked"></i></button>
+                    ${c.settings?.scan_out?.enabled ? `<button onclick="openKioskSetup('${c.id}', '${esc(c.name).replace(/'/g, "\\'")}')" class="text-blue-600 hover:text-blue-800 text-sm mr-3" title="Kiosk setup: tablets, scan out, ordering, receiving"><i class="fas fa-tablet-screen-button"></i></button>` : ''}
                     <button onclick="openKitsModal('${c.id}', '${esc(c.name).replace(/'/g, "\\'")}')" class="${(c.settings?.inventory?.enabled || c.settings?.kit_submissions?.enabled) ? 'text-indigo-500 hover:text-indigo-700' : 'text-gray-300 hover:text-gray-500'} text-sm mr-3" title="Repair kits (which kits this customer can use, and what each line means for them)"><i class="fas fa-boxes-packing"></i></button>
                     <button onclick="openCompanyUsers('${c.id}', '${esc(c.name).replace(/'/g, "\\'")}')" class="${c.settings?.users?.enabled ? 'text-amber-600 hover:text-amber-800' : 'text-gray-300 hover:text-gray-500'} text-sm mr-3" title="Customer users (who can order)"><i class="fas fa-users"></i></button>
                     <button onclick="openLocationsModal('${c.id}', '${esc(c.name).replace(/'/g, "\\'")}')" class="text-blue-500 hover:text-blue-700 text-sm mr-3" title="Manage locations"><i class="fas fa-map-marker-alt"></i></button>
@@ -5580,13 +5506,28 @@
     // ============================================================
     let soCompanyId = null;
     let soData = null;
+    let soSetup = null;   // public/kiosk-setup.js, mounted on first load
+
+    // The Kiosk setup screen talks to the same API as the rest of this panel.
+    async function soApi(path, method, body) {
+        const resp = await adminFetch(soBase() + path, { method: method || 'GET', body: body ? JSON.stringify(body) : undefined });
+        const data = await resp.json().catch(() => ({}));
+        return { ok: resp.ok, data };
+    }
 
     const soBase = () => `/companies/${soCompanyId}/inventory/scan-out`;
+
+    // Straight from the companies list, without going through Modules.
+    function openKioskSetup(companyId, companyName) {
+        modulesCompanyId = companyId;
+        modulesCompanyName = companyName;
+        return openScanOutModal();
+    }
 
     async function openScanOutModal() {
         soCompanyId = modulesCompanyId;
         document.getElementById('so-company-name').textContent = modulesCompanyName || '';
-        document.getElementById('so-link-box').classList.add('hidden');
+        soSetup = null;
         showModal('scanout-modal');
         await soLoad();
     }
@@ -5612,52 +5553,14 @@
             ? 'Scan-out needs refinishAI Inventory turned on first. Turn it on under Modules, then come back here.'
             : 'The Scan-out kiosk module is off for this company, so its tablets will not work yet. Turn it on in the Modules list, then come back here.';
 
-        document.getElementById('so-require-badge').checked = !!d.options.require_badge;
-        document.getElementById('so-idle').value = d.options.idle_seconds;
-        document.getElementById('so-require-hint').textContent = d.options.require_badge
-            ? 'On: each person scans their badge first, and every scan-out is recorded against their name.'
-            : 'Off: items are scanned out without recording who took them. Only the tablet is recorded.';
+        if (!soSetup && window.KioskSetup) {
+            soSetup = KioskSetup.mount({ el: document.getElementById('so-setup'), api: soApi, reload: soLoad });
+        }
+        if (soSetup) soSetup.render(d);
+        else document.getElementById('so-setup').innerHTML = '<p class="text-sm text-red-600">The kiosk setup screen did not load. Reload the page.</p>';
 
-        const od = d.ordering || {};
-        const na = document.getElementById('so-order-na');
-        na.classList.toggle('hidden', od.available !== false);
-        na.textContent = od.available === false ? (od.unavailable_reason || 'Stock ordering is not available for this company.') : '';
-        const onBox = document.getElementById('so-order-on');
-        onBox.checked = !!od.enabled;
-        onBox.disabled = od.available === false && !od.enabled;
-        document.getElementById('so-order-hint').textContent = (!od.enabled
-            ? 'Off: the tablet only scans items out.'
-            : (od.ready ? 'On: the green bar shows on the tablets that have Order ticked below.' : 'On, but the green bar will not show until an order passcode is set below.'))
-            + (od.badge_note ? ' ' + od.badge_note : '');
-        const nameEl = document.getElementById('so-order-name'), emailEl = document.getElementById('so-order-email');
-        if (document.activeElement !== nameEl) nameEl.value = od.contact_name || '';
-        if (document.activeElement !== emailEl) emailEl.value = od.contact_email || '';
-        document.getElementById('so-pass-status').textContent = od.passcode_set
-            ? 'set' + (od.passcode_changed_at ? ' ' + new Date(od.passcode_changed_at).toLocaleString() : '') + (od.passcode_changed_by ? ' by ' + od.passcode_changed_by : '')
-            : 'not set yet';
-        document.getElementById('so-pass-remove').classList.toggle('hidden', !od.passcode_set);
-        document.getElementById('so-pass-new').value = '';
-
-        document.getElementById('so-dev-loc').innerHTML = (d.locations || [])
-            .map(l => `<option value="${escA(l.id)}">${escA(l.name)}</option>`).join('');
         document.getElementById('so-b-trade').innerHTML = '<option value="">—</option>' +
             (d.trades || []).map(t => `<option value="${escA(t)}">${escA(t.charAt(0).toUpperCase() + t.slice(1))}</option>`).join('');
-
-        const devHost = document.getElementById('so-devices');
-        devHost.innerHTML = (d.devices || []).length ? d.devices.map(v => `
-            <div class="flex items-center gap-3 border rounded-lg px-3 py-2 ${v.is_active ? 'bg-white' : 'bg-gray-50 opacity-70'}">
-                <div class="flex-1">
-                    <p class="font-semibold text-gray-800">${escA(v.name)} ${v.is_active ? '' : '<span class="ml-2 text-xs bg-gray-200 text-gray-600 rounded px-2 py-0.5">Off</span>'}</p>
-                    <p class="text-xs text-gray-500">${escA(v.location_name || 'Unknown location')} · link ends …${escA(v.token_hint || '')} · ${v.last_seen_at ? 'last used ' + escA(new Date(v.last_seen_at).toLocaleString()) : 'not used yet'}</p>
-                    ${v.is_active ? `<div class="flex flex-wrap gap-x-4 gap-y-1 mt-1 text-xs">
-                        ${soSwitch(v, 'allow_scan', 'Scan out', true)}
-                        ${soSwitch(v, 'allow_order', 'Order', !!(d.ordering && d.ordering.ready), d.ordering && d.ordering.ready ? '' : 'Turn on “Allow stock orders from the tablet” and set a passcode above first')}
-                        ${soSwitch(v, 'allow_receive', 'Receive', true)}
-                    </div>` : ''}
-                </div>
-                <button onclick="soRelink('${escA(v.id)}')" class="text-sm text-blue-600 hover:text-blue-800">${v.is_active ? 'New link' : 'Switch on with a new link'}</button>
-                ${v.is_active ? `<button onclick="soRevoke('${escA(v.id)}')" class="text-sm text-red-600 hover:text-red-800">Switch off</button>` : ''}
-            </div>`).join('') : '<p class="text-sm text-gray-400">No tablets yet.</p>';
 
         const rows = (d.badges || []).map(b => `
             <tr class="border-t ${b.is_active ? '' : 'bg-gray-50 text-gray-400'}">
@@ -5675,19 +5578,6 @@
         document.getElementById('so-badges').innerHTML = rows ||
             '<tr><td colspan="5" class="px-3 py-4 text-center text-gray-400">No people yet.</td></tr>';
         document.getElementById('so-select-all').checked = false;
-    }
-
-    // One per-tablet switch (scan out / order / receive). A switch that cannot
-    // work yet is shown off and greyed, with the reason as its tooltip.
-    function soSwitch(v, field, label, usable, why) {
-        const on = !!v[field] && usable;
-        return `<label class="inline-flex items-center gap-1.5 ${usable ? 'cursor-pointer text-gray-700' : 'text-gray-400'}" title="${escA(why || '')}">
-            <input type="checkbox" class="w-4 h-4 rounded border-gray-300 text-blue-600" ${on ? 'checked' : ''} ${usable ? '' : 'disabled'}
-                onchange="soSetDevice('${escA(v.id)}', '${field}', this.checked)">${escA(label)}</label>`;
-    }
-
-    async function soSetDevice(id, field, on) {
-        await soCall('/devices/' + encodeURIComponent(id), 'PUT', { [field]: on });
     }
 
     async function soLoadActivity() {
@@ -5721,82 +5611,6 @@
             adminToast('That did not save.', 'error');
             return null;
         }
-    }
-
-    async function soSaveOptions(which) {
-        if (which === 'require') {
-            const on = document.getElementById('so-require-badge').checked;
-            if (!on && !confirm('Turn the ID badge scan OFF?\n\nItems will be scanned out without recording who took them.')) {
-                document.getElementById('so-require-badge').checked = true;
-                return;
-            }
-            const r = await soCall('/settings', 'PUT', { require_badge: on });
-            if (!r) document.getElementById('so-require-badge').checked = !on;
-        } else {
-            await soCall('/settings', 'PUT', { idle_seconds: Number(document.getElementById('so-idle').value) });
-        }
-    }
-
-    async function soSaveOrdering(which) {
-        if (which === 'toggle') {
-            const box = document.getElementById('so-order-on');
-            const on = box.checked;
-            if (!on && !confirm('Turn stock ordering OFF for this company?\n\nThe green Place Stock Order bar disappears from the tablets.')) { box.checked = true; return; }
-            const r = await soCall('/ordering', 'PUT', { enabled: on });
-            if (!r) box.checked = !on;
-        } else {
-            await soCall('/ordering', 'PUT', {
-                contact_name: document.getElementById('so-order-name').value.trim(),
-                contact_email: document.getElementById('so-order-email').value.trim()
-            });
-        }
-    }
-
-    async function soSetPasscode() {
-        const el = document.getElementById('so-pass-new');
-        const passcode = el.value.trim();
-        if (!passcode) { adminToast('Enter a passcode of 6 to 12 digits.', 'error'); return; }
-        if (soData && soData.ordering && soData.ordering.passcode_set &&
-            !confirm('Replace the order passcode?\n\nThe old passcode stops working straight away. Tell the people who place orders the new one.')) return;
-        await soCall('/order-passcode', 'PUT', { passcode });
-        el.value = '';
-    }
-
-    async function soRemovePasscode() {
-        if (!confirm('Remove the order passcode?\n\nThe green Place Stock Order bar disappears from the tablets until a new passcode is set.')) return;
-        await soCall('/order-passcode', 'DELETE');
-    }
-
-    function soShowLink(d, title) {
-        document.getElementById('so-link-title').textContent = title;
-        document.getElementById('so-link').value = d.link;
-        document.getElementById('so-link-box').classList.remove('hidden');
-        document.getElementById('so-link-box').scrollIntoView({ block: 'center' });
-    }
-
-    function soCopyLink() {
-        const el = document.getElementById('so-link');
-        el.select();
-        const done = () => adminToast('Updated — link copied.');
-        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(el.value).then(done, () => { document.execCommand('copy'); done(); });
-        else { document.execCommand('copy'); done(); }
-    }
-
-    async function soAddDevice() {
-        const name = document.getElementById('so-dev-name').value.trim();
-        const location_id = document.getElementById('so-dev-loc').value;
-        const d = await soCall('/devices', 'POST', { name, location_id }, r => soShowLink(r, `Link for ${r.device.name} — copy it now`));
-        if (d) document.getElementById('so-dev-name').value = '';
-    }
-
-    async function soRelink(id) {
-        if (!confirm('Make a new link for this tablet?\n\nThe old link stops working straight away, so the tablet needs the new one.')) return;
-        await soCall(`/devices/${id}/regenerate`, 'POST', null, r => soShowLink(r, 'New link — copy it now'));
-    }
-
-    async function soRevoke(id) {
-        if (!confirm('Switch this tablet off? Its link stops working straight away. History is kept.')) return;
-        await soCall(`/devices/${id}`, 'DELETE');
     }
 
     async function soAddBadge() {
