@@ -109,6 +109,14 @@ async function requireCompanyAuth(req, res, next) {
         if (decoded.type === 'company') {
             req.company = { id: decoded.company_id, slug: decoded.slug, name: decoded.company_name };
             req.companyUser = null;
+            // A kiosk order session says which tablet, and whose ID badge, it
+            // was opened with. Signed by us, so the order can name that person.
+            req.kioskOrder = decoded.scope === 'kiosk_order' ? {
+                device_id: decoded.device_id || null,
+                device_name: decoded.device_name || null,
+                badge_id: decoded.badge_id || null,
+                badge_name: decoded.badge_name || null
+            } : null;
             return next();
         }
 

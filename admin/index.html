@@ -1983,7 +1983,7 @@
 
             <!-- Tablets -->
             <h4 class="font-bold text-gray-800 mb-1"><i class="fas fa-tablet-screen-button text-blue-500 mr-2"></i>Tablets</h4>
-            <p class="text-sm text-gray-500 mb-3">Each tablet opens its own private link. Anyone holding the link can scan items out at that location, so keep it on the tablet. Switch a tablet off here and its link stops working at once.</p>
+            <p class="text-sm text-gray-500 mb-3">Each tablet opens its own private link. Anyone holding the link can use that tablet&rsquo;s switches at that location, so keep it on the tablet. Tick what each tablet may do: scan out, order (behind the passcode) and receive deliveries into stock (off until ticked). Switch a tablet off here and its link stops working at once.</p>
             <div id="so-link-box" class="hidden mb-3 border-2 border-green-500 bg-green-50 rounded-lg p-3">
                 <p class="text-sm font-semibold text-green-800 mb-1" id="so-link-title">Copy this link now</p>
                 <p class="text-xs text-green-800 mb-2">Open it on the tablet and bookmark it. For safety it is not shown again.</p>
@@ -5625,9 +5625,10 @@
         const onBox = document.getElementById('so-order-on');
         onBox.checked = !!od.enabled;
         onBox.disabled = od.available === false && !od.enabled;
-        document.getElementById('so-order-hint').textContent = !od.enabled
+        document.getElementById('so-order-hint').textContent = (!od.enabled
             ? 'Off: the tablet only scans items out.'
-            : (od.ready ? 'On: the green bar shows on the tablet.' : 'On, but the green bar will not show until an order passcode is set below.');
+            : (od.ready ? 'On: the green bar shows on the tablets that have Order ticked below.' : 'On, but the green bar will not show until an order passcode is set below.'))
+            + (od.badge_note ? ' ' + od.badge_note : '');
         const nameEl = document.getElementById('so-order-name'), emailEl = document.getElementById('so-order-email');
         if (document.activeElement !== nameEl) nameEl.value = od.contact_name || '';
         if (document.activeElement !== emailEl) emailEl.value = od.contact_email || '';
@@ -5648,6 +5649,11 @@
                 <div class="flex-1">
                     <p class="font-semibold text-gray-800">${escA(v.name)} ${v.is_active ? '' : '<span class="ml-2 text-xs bg-gray-200 text-gray-600 rounded px-2 py-0.5">Off</span>'}</p>
                     <p class="text-xs text-gray-500">${escA(v.location_name || 'Unknown location')} · link ends …${escA(v.token_hint || '')} · ${v.last_seen_at ? 'last used ' + escA(new Date(v.last_seen_at).toLocaleString()) : 'not used yet'}</p>
+                    ${v.is_active ? `<div class="flex flex-wrap gap-x-4 gap-y-1 mt-1 text-xs">
+                        ${soSwitch(v, 'allow_scan', 'Scan out', true)}
+                        ${soSwitch(v, 'allow_order', 'Order', !!(d.ordering && d.ordering.ready), d.ordering && d.ordering.ready ? '' : 'Turn on “Allow stock orders from the tablet” and set a passcode above first')}
+                        ${soSwitch(v, 'allow_receive', 'Receive', true)}
+                    </div>` : ''}
                 </div>
                 <button onclick="soRelink('${escA(v.id)}')" class="text-sm text-blue-600 hover:text-blue-800">${v.is_active ? 'New link' : 'Switch on with a new link'}</button>
                 ${v.is_active ? `<button onclick="soRevoke('${escA(v.id)}')" class="text-sm text-red-600 hover:text-red-800">Switch off</button>` : ''}
@@ -5669,6 +5675,19 @@
         document.getElementById('so-badges').innerHTML = rows ||
             '<tr><td colspan="5" class="px-3 py-4 text-center text-gray-400">No people yet.</td></tr>';
         document.getElementById('so-select-all').checked = false;
+    }
+
+    // One per-tablet switch (scan out / order / receive). A switch that cannot
+    // work yet is shown off and greyed, with the reason as its tooltip.
+    function soSwitch(v, field, label, usable, why) {
+        const on = !!v[field] && usable;
+        return `<label class="inline-flex items-center gap-1.5 ${usable ? 'cursor-pointer text-gray-700' : 'text-gray-400'}" title="${escA(why || '')}">
+            <input type="checkbox" class="w-4 h-4 rounded border-gray-300 text-blue-600" ${on ? 'checked' : ''} ${usable ? '' : 'disabled'}
+                onchange="soSetDevice('${escA(v.id)}', '${field}', this.checked)">${escA(label)}</label>`;
+    }
+
+    async function soSetDevice(id, field, on) {
+        await soCall('/devices/' + encodeURIComponent(id), 'PUT', { [field]: on });
     }
 
     async function soLoadActivity() {

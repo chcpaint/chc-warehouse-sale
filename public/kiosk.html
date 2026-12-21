@@ -154,9 +154,36 @@
   .sheet.center { text-align: center; }
   .sheet.center h2 { font-size: 2rem; }
 
+  /* The bars under the scan box: Place Stock Order (green), Receive Stock (blue) */
+  .bars { flex: 0 0 auto; display: none; gap: 14px; margin: 0 0 18px; }
+  .bars.on { display: flex; }
+  .bars .orderbar { margin: 0; flex: 1 1 0; width: auto; }
+  .recvbar {
+    flex: 1 1 0; display: none; min-height: 84px; border: 0; border-radius: 18px;
+    background: var(--brand-2); color: #fff; font-size: 1.9rem; font-weight: 800; letter-spacing: .01em; cursor: pointer;
+  }
+  .recvbar:active { filter: brightness(.9); }
+
+  /* Receiving */
+  .pickrow { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; margin: 8px 0; padding: 16px 18px;
+    border-radius: 14px; border: 3px solid var(--line); background: #fff; font-size: 1.15rem; color: var(--ink); cursor: pointer; }
+  .pickrow:active { background: #e2e8f0; }
+  .pickrow b { display: block; font-size: 1.3rem; }
+  .pickrow small { display: block; color: var(--muted); font-size: .95rem; margin-top: 2px; }
+  .pickrow .cta { margin-left: auto; font-weight: 700; color: var(--brand-2); white-space: nowrap; }
+  .pickrow.plain { border-style: dashed; }
+  .row .ol { color: var(--muted); font-size: .95rem; margin-top: 2px; }
+  .row .ol.warn { color: var(--warn); font-weight: 600; }
+  .listhead { color: var(--muted); font-size: 1rem; font-weight: 600; padding: 10px 4px 0; }
+
   @media (max-width: 700px) {
     body { font-size: 17px; }
-    .orderbar { font-size: 1.5rem; min-height: 72px; }
+    .orderbar, .recvbar { font-size: 1.5rem; min-height: 72px; }
+    .bars { flex-direction: column; gap: 10px; }
+    /* A phone: the title and who/what on one line, the buttons on the next. */
+    .strip { flex-wrap: wrap; gap: 6px 12px; }
+    .strip .sp { flex-basis: 100%; height: 0; margin: 0; }
+    .strip button { flex: 1 1 auto; height: 46px; padding: 0 12px; }
     .keypad { grid-template-columns: repeat(3, 88px); }
     .hero h1 { font-size: 2rem; }
     button.big { min-height: 68px; font-size: 1.3rem; }
@@ -278,6 +305,23 @@
     </div>
   </section>
 
+  <!-- Receiving a delivery into stock -->
+  <section class="screen" id="s-recv">
+    <div class="strip">
+      <span class="ttl">Receive stock</span>
+      <span class="sub" id="r-who"></span>
+      <span class="sub" id="r-ord"></span>
+      <span class="sp"></span>
+      <button type="button" id="r-fill" style="display:none">Add everything still owed</button>
+      <button type="button" id="r-change" style="display:none">Pick another order</button>
+      <button type="button" id="r-back">Back to Scan-Out</button>
+    </div>
+    <div class="list" id="r-list" aria-live="polite"></div>
+    <div class="bar" id="r-bar" style="display:none">
+      <button class="big go" id="r-confirm" type="button" disabled>Receive into Stock</button>
+    </div>
+  </section>
+
   <!-- Finished -->
   <section class="screen" id="s-done">
     <div class="hero ok">
@@ -292,7 +336,10 @@
     <input id="scan" name="kiosk-code" type="text" inputmode="none" enterkeyhint="go" autocomplete="off" data-1p-ignore data-lpignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Scan or type a code">
     <button type="button" id="btn-kb">Keyboard</button>
   </div>
-  <button type="button" class="orderbar" id="btn-order">Place Stock Order</button>
+  <div class="bars" id="bars">
+    <button type="button" class="orderbar" id="btn-order">Place Stock Order</button>
+    <button type="button" class="recvbar" id="btn-recv">Receive Stock</button>
+  </div>
 </main>
 
 <!-- More than one item shares a barcode -->
@@ -429,15 +476,18 @@
   // ---------------------------------------------------------------
   function show(name) {
     state = name;
-    ['load', 'fatal', 'idle', 'scan', 'done', 'pass', 'order'].forEach(function (n) {
+    ['load', 'fatal', 'idle', 'scan', 'done', 'pass', 'order', 'recv'].forEach(function (n) {
       $('s-' + n).classList.toggle('on', n === name);
     });
     // The scan box is for scanning, not for the start-up, error or passcode screens.
-    $('scanrow').style.display = (name === 'idle' || name === 'scan' || name === 'order') ? 'flex' : 'none';
-    document.querySelector('label[for=scan]').textContent = name === 'order' ? 'Scan an item to order' : 'Scan or type a code';
+    $('scanrow').style.display = scanning(name) ? 'flex' : 'none';
+    document.querySelector('label[for=scan]').textContent = name === 'order' ? 'Scan an item to order'
+      : name === 'recv' ? (recv.stage === 'badge' ? 'Scan your ID badge' : 'Scan what arrived') : 'Scan or type a code';
     updateOrderBar();
-    if (name === 'idle' || name === 'scan' || name === 'order') focusScan();
+    if (scanning(name)) focusScan();
   }
+
+  function scanning(name) { return name === 'idle' || name === 'scan' || name === 'order' || name === 'recv'; }
 
   function fatal(title, text) {
     show('fatal');
@@ -501,8 +551,9 @@
     badge = null; items = []; sessionId = null; busy = false;
     clearNotice();
     // An order-only tablet (scanning out switched off by a manager) waits on the order bar.
-    $('idle-h').textContent = cfg.scan_out === false ? 'This tablet is for ordering' : 'Scan your ID badge';
-    $('idle-p').textContent = cfg.scan_out === false ? 'Tap Place Stock Order below to order stock for this shop.' : 'Hold your badge under the scanner to start. Then scan each item you are taking.';
+    var only = [ordering ? 'Place Stock Order' : '', cfg.receiving ? 'Receive Stock' : ''].filter(Boolean).join(' or ');
+    $('idle-h').textContent = cfg.scan_out === false ? 'This tablet is for ' + (ordering && cfg.receiving ? 'ordering and receiving' : ordering ? 'ordering' : 'receiving') : 'Scan your ID badge';
+    $('idle-p').textContent = cfg.scan_out === false ? 'Tap ' + only + ' below.' : 'Hold your badge under the scanner to start. Then scan each item you are taking.';
     if (cfg.require_badge || cfg.scan_out === false) show('idle');
     else beginSession(null);
   }
@@ -522,6 +573,7 @@
   // never inherits the last person's basket. The last 15 seconds are announced.
   function idleTick() {
     if (orderTick()) return;
+    if (recvTick()) return;
     if (state !== 'scan' || busy) return;
     var hasWork = items.length > 0 || (cfg.require_badge && badge);
     if (!hasWork) return;
@@ -549,10 +601,11 @@
     lastScan = { code: code, at: now };
     touch(); clearNotice();
     if (state === 'order') { orderScan(code); return; }
+    if (state === 'recv') { recvScan(code); return; }
     if (state === 'pass') return;
     if (cfg.scan_out === false) {
       beep('bad');
-      return notify('err', ordering ? 'Scanning out is switched off on this tablet. Tap Place Stock Order to order.' : 'Scanning out is switched off on this tablet. Ask your manager.', 6000);
+      return notify('err', ordering || cfg.receiving ? 'Scanning out is switched off on this tablet. Use the buttons below.' : 'Scanning out is switched off on this tablet. Ask your manager.', 6000);
     }
 
     busy = true;
@@ -672,9 +725,13 @@
 
   function money(n) { return '$' + (Math.round(Number(n) * 100) / 100).toFixed(2); }
 
+  // Place Stock Order and Receive Stock show when nobody is part-way through scanning out.
   function updateOrderBar() {
-    var show = ordering && (state === 'idle' || (state === 'scan' && !items.length));
-    $('btn-order').style.display = show ? 'block' : 'none';
+    var free = state === 'idle' || (state === 'scan' && !items.length);
+    var o = ordering && free, r = !!cfg.receiving && free;
+    $('btn-order').style.display = o ? 'block' : 'none';
+    $('btn-recv').style.display = r ? 'block' : 'none';
+    $('bars').classList.toggle('on', o || r);
   }
 
   function storeApi(path, opts) {
@@ -691,8 +748,16 @@
   }
 
   // ----- passcode screen -----
+  var orderBadge = null;            // the ID badge the order was started with, if any
+
   function openPass() {
+    // A shop that records who orders needs the person's badge first.
+    if (cfg.order_needs_badge && !badge) {
+      beep('bad');
+      return notify('info', 'Scan your ID badge first, then tap Place Stock Order. This shop records who places each order.', 8000);
+    }
     // Entering the order screen ends any scan-out in progress.
+    orderBadge = badge;
     badge = null; items = []; sessionId = null; busy = false;
     passBuf = ''; $('pass-msg').textContent = '';
     renderPass(); show('pass'); touch();
@@ -796,7 +861,7 @@
     if (busy || !passBuf) return;
     busy = true; touch();
     var code = passBuf;
-    api('/order/unlock', { method: 'POST', body: { passcode: code } }).then(function (r) {
+    api('/order/unlock', { method: 'POST', body: { passcode: code, badge_code: orderBadge && orderBadge.code ? orderBadge.code : undefined } }).then(function (r) {
       busy = false;
       if (r.status === 200) {
         orderCtx = r.data;
@@ -807,6 +872,7 @@
         }).catch(function () {}).then(enterOrder);
       }
       passBuf = ''; renderPass(); beep('bad');
+      if (r.status === 400 && r.data && (r.data.code === 'badge_required' || r.data.code === 'bad_badge')) { leaveOrder(); return notify('err', r.data.error, 8000); }
       if (r.status === 401 || r.status === 429 || r.status === 400) { $('pass-msg').textContent = r.data.error || 'That passcode is not right.'; return; }
       if (r.status === 403 && r.data.code) { ordering = false; resetToStart(); return notify('err', r.data.error, 8000); }
       $('pass-msg').textContent = r.data.error || 'Could not check the passcode.';
@@ -823,9 +889,12 @@
     if (c.orderer_names && c.orderer_names.length) {
       sel.innerHTML = '<option value="">Choose who is ordering\u2026</option>' + c.orderer_names.map(function (n) { return '<option>' + esc(n) + '</option>'; }).join('');
       sel.style.display = 'block'; nm.style.display = 'none';
+      if (c.orderer && c.orderer_names.indexOf(c.orderer) >= 0) sel.value = c.orderer;
     } else {
       sel.style.display = 'none'; nm.style.display = 'block';
-      if (!nm.value) nm.value = (c.contact && c.contact.name) || '';
+      // The person whose badge opened the order is who is ordering.
+      if (c.orderer) nm.value = c.orderer;
+      else if (!nm.value) nm.value = (c.contact && c.contact.name) || '';
     }
     var hasEmail = !!(c.contact && c.contact.email);
     $('o-email').style.display = hasEmail ? 'none' : 'block';
@@ -972,6 +1041,7 @@
 
   function leaveOrder(message) {
     resetPassScreen();
+    orderBadge = null;
     orderCtx = null; cart = []; returnAt = 0; orderSent = false; passBuf = '';
     ['m-return', 'm-leave', 'm-chg', 'm-choose'].forEach(function (id) { $(id).classList.remove('on'); });
     $('o-name').value = ''; $('o-po').value = ''; $('o-notes').value = ''; $('o-email').value = '';
@@ -1008,6 +1078,250 @@
     return true;
   }
 
+  // ---------------------------------------------------------------
+  // Receiving a delivery
+  //
+  // Blue Receive Stock bar -> (ID badge) -> pick the CHC order that arrived, or
+  // "not on a CHC order" -> scan what came in -> Receive into Stock. Lines go
+  // through the store's own receiving, so the order shows what arrived.
+  // ---------------------------------------------------------------
+  var recv = { stage: 'pick', badge: null, orders: [], order: null, lines: [], items: [], sessionId: null, leaveArmed: 0 };
+  var RECV_IDLE_SECONDS = 300;     // unpacking a delivery takes a while between scans
+
+  function openReceive() {
+    if (busy) return;
+    var b = (state === 'scan' && badge) ? badge : null;
+    badge = null; items = []; sessionId = null;
+    recv = { stage: 'pick', badge: b, orders: [], order: null, lines: [], items: [], sessionId: newSessionId(), leaveArmed: 0 };
+    clearNotice(); touch();
+    if (cfg.require_badge && !recv.badge) { recv.stage = 'badge'; show('recv'); return renderRecv(); }
+    loadRecvOrders();
+  }
+
+  function leaveReceive(message) {
+    recv = { stage: 'pick', badge: null, orders: [], order: null, lines: [], items: [], sessionId: null, leaveArmed: 0 };
+    $('m-choose').classList.remove('on');
+    resetToStart();
+    if (message) notify('info', message, 8000);
+  }
+
+  function loadRecvOrders() {
+    if (!cfg.receive_orders) { recv.stage = 'scan'; recv.order = null; show('recv'); return renderRecv(); }
+    busy = true; recv.stage = 'loading'; show('recv'); renderRecv();
+    api('/receive/orders').then(function (r) {
+      busy = false;
+      if (r.status === 401) return fatal('This kiosk can’t be used', r.data.error);
+      if (r.status === 403) { cfg.receiving = false; return leaveReceive(r.data.error); }
+      if (r.status !== 200) { beep('bad'); notify('err', r.data.error || 'Could not load the orders.', 8000); recv.orders = []; }
+      else recv.orders = r.data.orders || [];
+      recv.stage = 'pick';
+    }).catch(function () {
+      busy = false; recv.orders = []; recv.stage = 'pick';
+      notify('err', 'Can’t reach the server. Check the Wi-Fi, or receive it as not on an order.', 8000);
+    }).then(function () { show('recv'); renderRecv(); });
+  }
+
+  function pickRecvOrder(id) {
+    if (busy) return;
+    if (!id) { recv.order = null; recv.lines = []; recv.stage = 'scan'; show('recv'); return renderRecv(); }
+    busy = true; touch();
+    api('/receive/orders/' + encodeURIComponent(id)).then(function (r) {
+      busy = false;
+      if (r.status !== 200) { beep('bad'); return notify('err', r.data.error || 'Could not open that order.', 8000); }
+      if (r.data.receivable === false) { beep('bad'); return notify('err', 'That order can’t be received any more. Pick another.', 8000); }
+      recv.order = r.data.order; recv.lines = r.data.lines || []; recv.stage = 'scan';
+      beep('ok');
+    }).catch(function () {
+      busy = false; beep('bad'); notify('err', 'Can’t reach the server. Check the Wi-Fi and try again.', 8000);
+    }).then(function () { show('recv'); renderRecv(); });
+  }
+
+  function orderLineOf(pid) {
+    return recv.lines.filter(function (l) { return l.product_id === pid; })[0] || null;
+  }
+
+  function dateOf(iso) {
+    try { return new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' }); } catch (e) { return ''; }
+  }
+
+  function renderRecv() {
+    if (state !== 'recv') return;
+    var who = recv.badge ? recv.badge.name : '';
+    $('r-who').textContent = who;
+    $('r-ord').textContent = recv.stage === 'scan'
+      ? (recv.order ? 'Order ' + (recv.order.order_number || '') + (recv.order.po_number ? ' · PO ' + recv.order.po_number : '') : 'Not on a CHC order')
+      : '';
+    var owed = recv.lines.some(function (l) { return l.remaining > 0; });
+    $('r-fill').style.display = recv.stage === 'scan' && recv.order && owed ? '' : 'none';
+    $('r-change').style.display = recv.stage === 'scan' && cfg.receive_orders && !recv.items.length ? '' : 'none';
+    $('r-bar').style.display = recv.stage === 'scan' ? 'flex' : 'none';
+    $('r-confirm').disabled = busy || !recv.items.length;
+    var n = recv.items.reduce(function (t, i) { return t + Number(i.quantity || 0); }, 0);
+    $('r-confirm').textContent = recv.items.length ? 'Receive ' + (Math.round(n * 100) / 100) + ' into Stock' : 'Receive into Stock';
+    document.querySelector('label[for=scan]').textContent = recv.stage === 'badge' ? 'Scan your ID badge' : 'Scan what arrived';
+
+    var list = $('r-list');
+    if (recv.stage === 'badge') {
+      list.innerHTML = '<div class="empty">Scan your ID badge to start receiving.</div>';
+      return;
+    }
+    if (recv.stage === 'loading') { list.innerHTML = '<div class="empty">Loading the orders on their way…</div>'; return; }
+    if (recv.stage === 'pick') {
+      list.innerHTML = '<div class="listhead">Which delivery is this?</div>' +
+        recv.orders.map(function (o) {
+          return '<button type="button" class="pickrow" data-order="' + esc(o.id) + '"><span><b>Order ' + esc(o.order_number || '') +
+            (o.po_number ? ' · PO ' + esc(o.po_number) : '') + '</b><small>Placed ' + esc(dateOf(o.created_at)) + ' · ' + esc(o.line_count) +
+            (o.line_count === 1 ? ' line' : ' lines') + ' · ' + esc(o.received_total) + ' of ' + esc(o.ordered_total) + ' received so far' +
+            (o.status === 'out_on_delivery' ? ' · out for delivery' : '') + '</small></span><span class="cta">Receive</span></button>';
+        }).join('') +
+        (recv.orders.length ? '' : '<p class="listhead" style="font-weight:400">No CHC orders are on their way to this shop right now.</p>') +
+        '<button type="button" class="pickrow plain" data-order=""><span><b>Not on a CHC order</b><small>Another supplier, or stock coming back from a job</small></span><span class="cta">Receive</span></button>';
+      return;
+    }
+    if (!recv.items.length) {
+      list.innerHTML = '<div class="empty">' + (recv.order ? 'Scan each item that arrived, or tap Add everything still owed.' : 'Scan each item that arrived.') + '</div>';
+      return;
+    }
+    list.innerHTML = recv.items.map(function (it, idx) {
+      var ol = recv.order ? orderLineOf(it.product_id) : null;
+      var info = !recv.order ? '' : ol
+        ? '<div class="ol">On this order: ' + esc(ol.quantity_ordered) + (ol.quantity_received ? ' · already received ' + esc(ol.quantity_received) : '') +
+          (Number(it.quantity) > ol.remaining ? '</div><div class="ol warn">More than is still owed (' + esc(ol.remaining) + ')' : '') + '</div>'
+        : '<div class="ol warn">Not on this order. It will be received and flagged for the branch.</div>';
+      return '<div class="row' + (it.error ? ' failed' : '') + (it.flash ? ' flash' : '') + '" data-i="' + idx + '">' +
+        '<div class="info"><div class="nm">' + esc(it.name) + '</div><div class="sk">' + esc(it.sku || '') + '</div>' + info +
+        (it.error ? '<div class="er">' + esc(it.error) + '</div>' : '') + '</div>' +
+        '<div class="stepper"><button type="button" data-act="dec" aria-label="One less">−</button>' +
+        '<input type="number" inputmode="decimal" min="0.01" step="any" value="' + esc(it.quantity) + '" data-act="qty" aria-label="Quantity">' +
+        '<button type="button" data-act="inc" aria-label="One more">+</button></div>' +
+        '<button type="button" class="rm" data-act="rm" aria-label="Remove ' + esc(it.name) + '">✕</button></div>';
+    }).join('');
+    recv.items.forEach(function (it) { it.flash = false; });
+  }
+
+  function addRecvItem(p, code, qty) {
+    beep('ok');
+    var ex = recv.items.filter(function (i) { return i.product_id === p.id; })[0];
+    var add = qty || 1;
+    if (ex) { ex.quantity = Math.min(1000, Math.round((Number(ex.quantity) + add) * 10000) / 10000); ex.flash = true; ex.error = null; }
+    else recv.items.unshift({ product_id: p.id, name: p.name, sku: p.sku, quantity: add, scanned_barcode: code || null, flash: true, error: null });
+  }
+
+  function recvScan(code) {
+    if (busy) return;
+    if (recv.stage === 'pick' || recv.stage === 'loading') { beep('bad'); return notify('info', 'First pick which delivery this is, then scan.', 6000); }
+    busy = true;
+    var who = recv.badge && recv.badge.code ? '&badge=' + encodeURIComponent(recv.badge.code) : '';
+    api('/resolve?mode=receive&code=' + encodeURIComponent(code) + who).then(function (r) {
+      busy = false;
+      if (r.status === 401) return fatal('This kiosk can’t be used', r.data.error);
+      if (r.status >= 400) { beep('bad'); return notify('err', (r.data && r.data.error) || 'Not recognised.', 7000); }
+      var d = r.data;
+      if (d.kind === 'badge') {
+        d.badge.code = code;
+        if (recv.stage === 'badge') { beep('ok'); recv.badge = d.badge; return loadRecvOrders(); }
+        if (recv.badge && recv.badge.id === d.badge.id) { if (recv.items.length) return confirmRecv(); return; }
+        if (!recv.badge) { beep('ok'); recv.badge = d.badge; return; }
+        beep('bad'); return notify('err', 'That is a different badge. Finish or go back from ' + recv.badge.name + '’s delivery first.', 8000);
+      }
+      if (recv.stage === 'badge') { beep('bad'); return notify('err', 'Scan your ID badge first.', 5000); }
+      if (d.kind === 'product') return addRecvItem(d.product, d.code || code);
+      if (d.kind === 'choose') {
+        $('m-choose-list').innerHTML = d.products.map(function (p, i) {
+          return '<button type="button" class="pick" data-i="' + i + '">' + esc(p.name) + '<small>' + esc(p.sku || '') + (p.brand ? ' · ' + esc(p.brand) : '') + '</small></button>';
+        }).join('');
+        $('m-choose').chooseData = { products: d.products, code: d.code || code, recv: true };
+        $('m-choose').classList.add('on');
+        return;
+      }
+      beep('bad'); notify('err', 'Not recognised.', 6000);
+    }).catch(function () {
+      busy = false; beep('bad'); notify('err', 'Can’t reach the server. Check the Wi-Fi and scan again.', 8000);
+    }).then(function () { renderRecv(); focusScan(); });
+  }
+
+  function fillOwed() {
+    touch();
+    var added = 0;
+    recv.lines.forEach(function (l) {
+      if (!(l.remaining > 0)) return;
+      var ex = recv.items.filter(function (i) { return i.product_id === l.product_id; })[0];
+      if (ex) { if (Number(ex.quantity) < l.remaining) { ex.quantity = l.remaining; ex.flash = true; added++; } }
+      else { recv.items.push({ product_id: l.product_id, name: l.name, sku: l.sku, quantity: l.remaining, scanned_barcode: null, flash: true, error: null }); added++; }
+    });
+    if (added) beep('ok');
+    notify('info', added ? 'Everything still owed is in the list. Take off anything that did not come, then tap Receive.' : 'Everything still owed is already in the list.', 8000);
+    renderRecv(); focusScan();
+  }
+
+  function confirmRecv() {
+    if (busy || state !== 'recv' || recv.stage !== 'scan' || !recv.items.length) return;
+    busy = true; touch(); clearNotice(); renderRecv();
+    api('/receive', {
+      method: 'POST',
+      body: {
+        session_id: recv.sessionId,
+        badge_code: recv.badge && recv.badge.code ? recv.badge.code : undefined,
+        order_id: recv.order ? recv.order.id : undefined,
+        items: recv.items.map(function (i) { return { product_id: i.product_id, quantity: Number(i.quantity), scanned_barcode: i.scanned_barcode || undefined }; })
+      }
+    }).then(function (r) {
+      busy = false;
+      if (r.status === 401) return fatal('This kiosk can’t be used', r.data.error);
+      if (r.status === 403 && r.data && r.data.code === 'receive_off') { cfg.receiving = false; return leaveReceive(r.data.error); }
+      if (r.status === 201 || (r.data && r.data.ok)) return finishRecv(r.data);
+      var results = r.data && r.data.results;
+      if (results && results.length) {
+        var errBy = {};
+        results.forEach(function (x) { if (!x.ok) errBy[x.product_id] = x.error || 'Could not be received.'; });
+        var okCount = results.filter(function (x) { return x.ok; }).length;
+        recv.items = recv.items.filter(function (i) { return errBy[i.product_id]; });
+        recv.items.forEach(function (i) { i.error = errBy[i.product_id]; });
+        beep('bad');
+        return notify('err', (okCount ? okCount + ' item' + (okCount === 1 ? ' was' : 's were') + ' received. ' : '') + 'Fix or remove the items marked in red, then tap Receive again.');
+      }
+      beep('bad');
+      notify('err', (r.data && r.data.error) || 'Could not record that. Your items are still here.');
+    }).catch(function () {
+      busy = false; beep('bad');
+      notify('err', 'Can’t reach the server. Your items are still here — tap Receive again when the Wi-Fi is back. Nothing is received twice.');
+    }).then(function () { renderRecv(); focusScan(); });
+  }
+
+  function finishRecv(data) {
+    beep('done');
+    var count = (data.results || []).length;
+    $('done-title').textContent = data.person ? 'Thank you, ' + data.person.split(' ')[0] + '.' : 'Received. Thank you.';
+    $('done-text').textContent = count + (count === 1 ? ' item' : ' items') + ' received into stock' +
+      (data.order_number ? ' against order ' + data.order_number : '') + '.';
+    recv = { stage: 'pick', badge: null, orders: [], order: null, lines: [], items: [], sessionId: null, leaveArmed: 0 };
+    show('done');
+    clearTimeout(doneTimer);
+    doneTimer = setTimeout(resetToStart, 5000);
+  }
+
+  function backFromRecv() {
+    if (busy) return;
+    touch();
+    if (recv.items.length && Date.now() - recv.leaveArmed > 6000) {
+      recv.leaveArmed = Date.now();
+      beep('bad');
+      return notify('warn', 'Tap Back again to leave. The ' + recv.items.length + ' scanned item' + (recv.items.length === 1 ? '' : 's') + ' will not be received.');
+    }
+    leaveReceive();
+  }
+
+  // Runs every second. Returns true when the receiving screen handled the tick.
+  function recvTick() {
+    if (state !== 'recv') return false;
+    if (busy) return true;
+    var left = RECV_IDLE_SECONDS - Math.floor((Date.now() - lastActivity) / 1000);
+    if (left <= 0) { beep('bad'); leaveReceive('The receiving screen was cleared because nothing happened for 5 minutes. Nothing was received.'); }
+    else if (left <= 15) notify('warn', 'Still there? Clearing in ' + left + ' seconds. Tap here to keep going.');
+    else if ($('notice').classList.contains('warn') && Date.now() - recv.leaveArmed > 6000) clearNotice();
+    return true;
+  }
+
   // ----- change the passcode (needs the current one) -----
   function openChg() {
     ['chg-cur', 'chg-new', 'chg-new2'].forEach(function (id) { $(id).value = ''; });
@@ -1041,7 +1355,7 @@
     }
   });
   $('scan').addEventListener('blur', function () {
-    setTimeout(function () { if (state === 'idle' || state === 'scan' || state === 'order') focusScan(); }, 150);
+    setTimeout(function () { if (scanning(state)) focusScan(); }, 150);
   });
   function setKeyboard(on) {
     keyboardMode = on;
@@ -1088,12 +1402,42 @@
     var d = $('m-choose').chooseData; if (!d) return;
     $('m-choose').classList.remove('on');
     if (d.order) { addOrderItem(d.products[Number(b.dataset.i)]); renderOrder(); }
+    else if (d.recv) { addRecvItem(d.products[Number(b.dataset.i)], d.code); renderRecv(); }
     else { addProduct(d.products[Number(b.dataset.i)], d.code); render(); }
     focusScan();
   });
   $('m-choose-cancel').addEventListener('click', function () { $('m-choose').classList.remove('on'); focusScan(); });
 
   $('notice').addEventListener('click', function () { touch(); clearNotice(); focusScan(); });
+
+  // Receiving
+  $('btn-recv').addEventListener('click', openReceive);
+  $('r-back').addEventListener('click', backFromRecv);
+  $('r-change').addEventListener('click', function () { if (!busy) { touch(); recv.order = null; recv.lines = []; loadRecvOrders(); } });
+  $('r-fill').addEventListener('click', fillOwed);
+  $('r-confirm').addEventListener('click', confirmRecv);
+  $('r-list').addEventListener('click', function (e) {
+    var pick = e.target.closest('[data-order]');
+    if (pick) { touch(); return pickRecvOrder(pick.dataset.order); }
+    var btn = e.target.closest('[data-act]'), row = e.target.closest('.row');
+    if (!btn || !row) return;
+    var it = recv.items[Number(row.dataset.i)]; if (!it) return;
+    touch();
+    var act = btn.dataset.act;
+    if (act === 'inc') it.quantity = Math.min(1000, Math.round((Number(it.quantity) + 1) * 10000) / 10000);
+    else if (act === 'dec') { var q = Math.round((Number(it.quantity) - 1) * 10000) / 10000; if (q > 0) it.quantity = q; }
+    else if (act === 'rm') recv.items.splice(Number(row.dataset.i), 1);
+    else return;
+    it.error = null;
+    renderRecv(); focusScan();
+  });
+  $('r-list').addEventListener('change', function (e) {
+    if (e.target.dataset.act !== 'qty') return;
+    var row = e.target.closest('.row'), it = recv.items[Number(row.dataset.i)];
+    var v = parseFloat(e.target.value);
+    if (it && Number.isFinite(v) && v > 0 && v <= 1000) { it.quantity = Math.round(v * 10000) / 10000; it.error = null; }
+    renderRecv(); focusScan();
+  });
 
   // Stock ordering
   $('btn-order').addEventListener('click', function () { if (!busy) openPass(); });
@@ -1162,9 +1506,10 @@
       if (r.status !== 200) {
         return fatal('This kiosk can’t be used', (r.data && r.data.error) || 'Ask your manager for a new link.');
       }
-      cfg = { require_badge: r.data.require_badge !== false, idle_seconds: Number(r.data.idle_seconds) || 60, scan_out: r.data.scan_out !== false };
+      cfg = { require_badge: r.data.require_badge !== false, idle_seconds: Number(r.data.idle_seconds) || 60, scan_out: r.data.scan_out !== false,
+              receiving: r.data.receiving === true, receive_orders: r.data.receive_orders === true, order_needs_badge: r.data.order_needs_badge === true };
       ordering = r.data.ordering === true;
-      if (!cfg.scan_out && !ordering) return fatal('This tablet is paused', 'Your manager has switched scanning out and ordering off on this tablet. Reload this page once it is back on.');
+      if (!cfg.scan_out && !ordering && !cfg.receiving) return fatal('This tablet is paused', 'Your manager has switched scanning out, ordering and receiving off on this tablet. Reload this page once one is back on.');
       $('hdr-co').textContent = r.data.company;
       $('hdr-loc').textContent = r.data.location;
       document.title = 'Scan-out — ' + r.data.location;
@@ -1178,10 +1523,13 @@
           if (s.status === 200) {
             var nr = s.data.require_badge !== false;
             cfg.idle_seconds = Number(s.data.idle_seconds) || 60;
-            ordering = s.data.ordering === true; updateOrderBar();
+            ordering = s.data.ordering === true;
+            cfg.receiving = s.data.receiving === true; cfg.receive_orders = s.data.receive_orders === true;
+            cfg.order_needs_badge = s.data.order_needs_badge === true;
+            updateOrderBar();
             var ns = s.data.scan_out !== false;
             if (ns !== cfg.scan_out) { cfg.scan_out = ns; resetToStart(); }
-            if (!cfg.scan_out && !ordering) return fatal('This tablet is paused', 'Your manager has switched scanning out and ordering off on this tablet. Reload this page once it is back on.');
+            if (!cfg.scan_out && !ordering && !cfg.receiving) return fatal('This tablet is paused', 'Your manager has switched scanning out, ordering and receiving off on this tablet. Reload this page once one is back on.');
             // A tablet moved to another location or company shows it without a reload.
             $('hdr-co').textContent = s.data.company;
             $('hdr-loc').textContent = s.data.location;

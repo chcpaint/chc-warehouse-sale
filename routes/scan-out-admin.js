@@ -158,7 +158,9 @@ router.get('/', async (req, res) => {
                 created_at: d.created_at,
                 token_hint: d.token_hint || null,
                 allow_scan: d.allow_scan !== false,
-                allow_order: d.allow_order !== false
+                allow_order: d.allow_order !== false,
+                // Off until switched on (migration 081).
+                allow_receive: d.allow_receive === true
             })),
             badges: (badges || []).map(badgeOut)
         });
@@ -247,11 +249,15 @@ function orderingOut(settings, access) {
         passcode_set: !!access,
         passcode_changed_at: access ? access.changed_at : null,
         passcode_changed_by: access ? access.changed_by : null,
-        available: !individual,
-        unavailable_reason: individual
-            ? 'This company places orders as signed-in individuals (People & activity), so a shared tablet cannot order for it.'
+        available: true,
+        unavailable_reason: null,
+        // People & activity: every order names who placed it, so the tablet asks
+        // for the person's ID badge before the passcode and puts their name on it.
+        needs_badge: individual,
+        badge_note: individual
+            ? 'This company records who places each order, so the tablet asks for an ID badge before the passcode and the order carries that person\u2019s name.'
             : null,
-        ready: o.order_enabled && !individual && !!access
+        ready: o.order_enabled && !!access
     };
 }
 
@@ -264,9 +270,6 @@ router.put('/ordering', async (req, res) => {
         const body = req.body || {};
         if (body.enabled !== undefined) {
             if (typeof body.enabled !== 'boolean') return res.status(400).json({ error: 'enabled must be true or false.' });
-            if (body.enabled && moduleEnabled(company.settings, 'activity')) {
-                return res.status(400).json({ error: 'This company places orders as signed-in individuals, so a shared tablet cannot order for it.' });
-            }
             patch.order_enabled = body.enabled;
         }
         if (body.contact_name !== undefined) patch.order_contact_name = cleanLine(body.contact_name, 80);
@@ -446,7 +449,7 @@ router.put('/devices/:deviceId', async (req, res) => {
             if (!name) return res.status(400).json({ error: 'The tablet needs a name.' });
             patch.name = name;
         }
-        for (const f of ['allow_scan', 'allow_order']) {
+        for (const f of ['allow_scan', 'allow_order', 'allow_receive']) {
             if (req.body?.[f] === undefined) continue;
             if (typeof req.body[f] !== 'boolean') return res.status(400).json({ error: `${f} must be true or false.` });
             patch[f] = req.body[f];
@@ -466,6 +469,7 @@ router.put('/devices/:deviceId', async (req, res) => {
             .from('kiosk_devices').update(patch)
             .eq('id', deviceId).eq('company_id', companyId).select('id').maybeSingle();
         if (error) {
+            if (/allow_receive/.test(error.message || '')) return res.status(400).json({ error: 'The Receive switch needs migration 081. Ask CHC.' });
             if (/allow_(scan|order)/.test(error.message || '')) return res.status(400).json({ error: 'Those switches need migration 078. Ask CHC.' });
             throw error;
         }
@@ -474,6 +478,10 @@ router.put('/devices/:deviceId', async (req, res) => {
         await logAction(req, 'kiosk_device_updated', 'kiosk_device', deviceId, patch, req.ip);
         res.json({ message: patch.allow_scan === false ? 'Updated — scanning out is off on this tablet.'
             : patch.allow_order === false ? 'Updated — ordering is off on this tablet.'
+            : patch.allow_receive === true ? 'Updated — receiving is on for this tablet. Reload the tablet to see the Receive Stock button.'
+            : patch.allow_receive === false ? 'Updated — receiving is off on this tablet.'
+            : patch.allow_order === true ? 'Updated — ordering is on for this tablet.'
+            : patch.allow_scan === true ? 'Updated — scanning out is on for this tablet.'
             : 'Updated — the tablet was saved.' });
     } catch (err) {
         console.error('Kiosk device update error:', err);

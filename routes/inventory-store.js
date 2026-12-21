@@ -582,9 +582,13 @@ router.post('/movements/bulk', async (req, res) => {
  * the exact same validation — category lock, active check, negative-stock
  * guard, auto-draft — rather than a second copy of it that could drift.
  * sourceDocType/sourceDocId default to the plain scan-batch shape; receiving
- * passes 'order_receive' and the order's id instead.
+ * passes 'order_receive' and the order's id instead. `extra` is for the
+ * scan-out kiosk only: it records the movement as the tablet's (actor_type
+ * 'kiosk', the badge and the tablet), the same columns its scan-outs fill.
  */
-async function postOneMovement({ companyId, location, actor, settings, line, sourceDocType, sourceDocId }) {
+const MOVEMENT_EXTRA_FIELDS = ['actor_type', 'badge_id', 'kiosk_device_id'];
+
+async function postOneMovement({ companyId, location, actor, settings, line, sourceDocType, sourceDocId, extra }) {
     const movementType = String(line?.movement_type || '').trim();
     if (!STORE_MOVEMENT_TYPES.includes(movementType)) {
         return { ok: false, error: `Unsupported movement type "${movementType}"` };
@@ -634,11 +638,12 @@ async function postOneMovement({ companyId, location, actor, settings, line, sou
             actor_type: 'store',
             actor_label: actor,
             source_doc_type: sourceDocType || 'store_scan_batch',
-            source_doc_id: sourceDocId || null
+            source_doc_id: sourceDocId || null,
+            ...pickExtra(extra)
         })
         .select('id, on_hand_after')
         .single();
-    if (error) return { ok: false, error: error.message, product_id: product.id };
+    if (error) return { ok: false, error: error.message, code: error.code, product_id: product.id };
 
     if (settings.auto_draft) {
         await maybeDraftReplenishment({
@@ -655,6 +660,14 @@ async function postOneMovement({ companyId, location, actor, settings, line, sou
         sku: product.sku,
         on_hand: Number(movement.on_hand_after)
     };
+}
+
+/** Only the kiosk's own columns, and only when given. */
+function pickExtra(extra) {
+    const out = {};
+    if (!extra || typeof extra !== 'object') return out;
+    for (const f of MOVEMENT_EXTRA_FIELDS) if (extra[f] !== undefined && extra[f] !== null) out[f] = extra[f];
+    return out;
 }
 
 /**
@@ -1296,6 +1309,6 @@ router.post('/replenishment/refresh', async (req, res) => {
 
 // Handed to the scan-out kiosk (routes/kiosk.js) so a kiosk scan-out reorders
 // exactly as a phone scan does. Both are tenancy-aware: each takes a company id.
-router.helpers = { levelsFor, resolveLocation, maybeDraftReplenishment };
+router.helpers = { levelsFor, resolveLocation, maybeDraftReplenishment, postOneMovement };
 
 module.exports = router;

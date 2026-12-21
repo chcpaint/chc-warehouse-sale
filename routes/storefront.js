@@ -694,8 +694,11 @@ async function placeOrder(req, body, opts = {}) {
 
         // A company that tracks who orders (People & activity) orders as
         // individuals only. A session opened with the shared access code before
-        // that was switched on must not keep placing unattributed orders.
-        if (!orderer && moduleEnabled(poCompany?.settings, 'activity')) {
+        // that was switched on must not keep placing unattributed orders. The
+        // stock-room tablet names its person by their ID badge, carried in its
+        // signed order session (routes/kiosk.js), so its orders are attributed.
+        const kioskPerson = req.kioskOrder && req.kioskOrder.badge_name ? req.kioskOrder : null;
+        if (!orderer && !kioskPerson && moduleEnabled(poCompany?.settings, 'activity')) {
             return reply(403, {
                 error: 'Orders for this account are placed by signed-in people. Please sign out and sign in with your own email and password.',
                 individual_login_required: true
@@ -1053,6 +1056,10 @@ async function placeOrder(req, body, opts = {}) {
             orderRow.placed_by_name = orderer.name;
             orderRow.placed_by_email = orderer.email;
             orderRow.placed_by_group = orderer.group_name;
+        } else if (kioskPerson) {
+            // Ordered at the stock-room tablet by the person whose badge opened it.
+            orderRow.placed_by_name = kioskPerson.badge_name;
+            orderRow.placed_by_group = kioskPerson.device_name ? `Kiosk: ${kioskPerson.device_name}` : 'Kiosk';
         }
 
         // How a rule-tripping order was approved, kept on the order itself.

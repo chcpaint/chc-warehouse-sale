@@ -18,6 +18,21 @@
  *     POST /order/unlock    passcode -> a 30-minute order session (scoped token)
  *     POST /order/passcode  change the passcode (needs the current one)
  *
+ * and, only on a tablet a manager has switched receiving on for (it is off
+ * until someone does), three for taking a delivery into stock at this tablet's
+ * location, recorded against the person's ID badge:
+ *
+ *     GET  /receive/orders       CHC orders on their way to this shop
+ *     GET  /receive/orders/:id   one order's lines: ordered, received, still owed
+ *     POST /receive              post a confirmed basket as `receive` movements,
+ *                                against an order or (another supplier) not
+ *
+ * Receiving goes through the store's own receiving code (routes/inventory-
+ * receiving.js and postOneMovement), so order matching, category locks and
+ * reorder drafting are exactly the store's. A leaked link on a tablet with
+ * receiving on is worth "someone can add stock at one location", recorded
+ * against that tablet, and switching receiving off or revoking the link ends it.
+ *
  * The order session is a narrow token (see SCOPED_ROUTES in middleware/auth.js):
  * it can look up an item, read the order-form settings and place an order for
  * this tablet's location, and nothing else. The order itself goes through the
@@ -201,6 +216,22 @@ async function requireKiosk(req, res, next) {
 
 router.use(requireKiosk);
 
+/** Receiving is off on every tablet until a manager switches it on for that one (migration 081). */
+function receivingOn(k) {
+    return k.device.allow_receive === true;
+}
+
+/** Receiving against CHC orders follows the store's own Receiving switch. */
+function receiveOrdersOn(k) {
+    return !(k.inventory && k.inventory.features && k.inventory.features.receiving === false);
+}
+
+// The store's receiving code, shared rather than copied. Lazy for the same
+// reason as inventoryHelpers.
+function receivingHelpers() {
+    return require('./inventory-receiving').helpers;
+}
+
 async function findBadge(companyId, code) {
     const normalized = normalizeBadgeCode(code);
     if (!normalized) return null;
@@ -214,11 +245,57 @@ async function findBadge(companyId, code) {
     return { id: data.id, name: data.name, trade: data.trade || null };
 }
 
+/**
+ * Who is at the tablet: the badge sent, or nobody where badges are optional.
+ * Sends the refusal itself and returns { ok: false } when it refuses.
+ */
+async function badgeFrom(req, res) {
+    const k = req.kiosk;
+    const code = req.body && req.body.badge_code;
+    if (code) {
+        const badge = await findBadge(k.company.id, code);
+        if (!badge) {
+            res.status(400).json({ error: 'That ID badge is not recognised. See your manager.', code: 'bad_badge' });
+            return { ok: false };
+        }
+        return { ok: true, badge };
+    }
+    if (k.options.require_badge) {
+        res.status(400).json({ error: 'Scan your ID badge first.', code: 'badge_required' });
+        return { ok: false };
+    }
+    return { ok: true, badge: null };
+}
+
+/**
+ * A confirmed basket: repeat scans of one product merged, and every line's
+ * shape checked before anything is written. Returns { lines: Map } or { error }.
+ */
+function readBasket(rawItems) {
+    const list = Array.isArray(rawItems) ? rawItems : [];
+    if (list.length === 0) return { error: 'Scan at least one item first.' };
+    if (list.length > MAX_LINES) return { error: `A session can hold up to ${MAX_LINES} items.` };
+
+    const lines = new Map();
+    for (const it of list) {
+        const productId = it && it.product_id;
+        if (!isValidUUID(productId)) return { error: 'One of the scanned items is not valid. Start again.' };
+        const qty = Number(it.quantity);
+        if (!Number.isFinite(qty) || qty <= 0 || qty > MAX_QTY) return { error: `Quantity must be between 0 and ${MAX_QTY}.` };
+        const cur = lines.get(productId) || { product_id: productId, quantity: 0, scanned_barcode: null };
+        cur.quantity = round4(cur.quantity + qty);
+        if (!cur.scanned_barcode && it.scanned_barcode) cur.scanned_barcode = canonicalBarcode(text(it.scanned_barcode, 128)) || null;
+        lines.set(productId, cur);
+    }
+    return { lines };
+}
+
 // ============================================================
 // GET /session
 // ============================================================
 router.get('/session', async (req, res) => {
     const k = req.kiosk;
+    const order = await orderingState(k);
     res.json({
         company: k.company.name,
         location: k.location.name,
@@ -228,7 +305,13 @@ router.get('/session', async (req, res) => {
         // A manager can switch scanning out off on one tablet (an order-only tablet).
         scan_out: k.device.allow_scan !== false,
         // Whether to show the green "Place Stock Order" bar at all.
-        ordering: (await orderingState(k)).available
+        ordering: order.available,
+        // A company that tracks who orders needs an ID badge before the passcode.
+        order_needs_badge: !!(order.available && order.needs_badge),
+        // Whether to show the blue "Receive Stock" bar. Off unless switched on for this tablet.
+        receiving: receivingOn(k),
+        // Whether the tablet can receive against CHC orders, or only plain receipts.
+        receive_orders: receivingOn(k) && receiveOrdersOn(k)
     });
 });
 
@@ -239,21 +322,21 @@ router.get('/session', async (req, res) => {
 /**
  * Can this tablet offer ordering right now, and if not, why not?
  *
- * Ordering is the store's own order flow, which a company that tracks who
- * orders (People & activity) restricts to signed-in individuals — so a kiosk
- * cannot order for those companies. Everything is read defensively: before
- * migration 054 is applied the table is simply missing, and the tablet must
- * carry on scanning out.
+ * Ordering is the store's own order flow. A company that tracks who orders
+ * (People & activity) has every order placed by a named person; at the tablet
+ * that person is named by their ID badge, scanned before the passcode, and the
+ * order carries their name (needs_badge). Everything is read defensively:
+ * before migration 054 is applied the table is simply missing, and the tablet
+ * must carry on scanning out.
  */
 async function orderingState(k) {
     try {
         if (!k.options.order_enabled) return { available: false, reason: 'off' };
         if (k.device.allow_order === false) return { available: false, reason: 'device_off' };
-        if (moduleEnabled(k.company.settings, 'activity')) return { available: false, reason: 'individual_logins' };
         const { data, error } = await supabaseAdmin
             .from('kiosk_order_access').select('company_id').eq('company_id', k.company.id).maybeSingle();
         if (error || !data) return { available: false, reason: 'no_passcode' };
-        return { available: true };
+        return { available: true, needs_badge: moduleEnabled(k.company.settings, 'activity') };
     } catch (_) {
         return { available: false, reason: 'error' };
     }
@@ -285,9 +368,7 @@ async function checkPasscode(req, res, passcode) {
     const state = await orderingState(k);
     if (!state.available) {
         res.status(403).json({
-            error: state.reason === 'individual_logins'
-                ? 'This company\u2019s orders are placed by signed-in people, so the tablet cannot order.'
-                : state.reason === 'device_off' ? 'Ordering is switched off on this tablet. Ask your manager.'
+            error: state.reason === 'device_off' ? 'Ordering is switched off on this tablet. Ask your manager.'
                 : 'Ordering from this tablet is not set up. Ask your manager.',
             code: state.reason
         });
@@ -339,6 +420,19 @@ async function checkPasscode(req, res, passcode) {
 router.post('/order/unlock', async (req, res) => {
     try {
         const k = req.kiosk;
+
+        // Who is ordering. Required where the company tracks who orders, and
+        // checked before the passcode so a missing badge never costs a try.
+        let badge = null;
+        if (req.body && req.body.badge_code) {
+            badge = await findBadge(k.company.id, req.body.badge_code);
+            if (!badge) return res.status(400).json({ error: 'That ID badge is not recognised. See your manager.', code: 'bad_badge' });
+        }
+        const state = await orderingState(k);
+        if (state.available && state.needs_badge && !badge) {
+            return res.status(400).json({ error: 'Scan your ID badge first, then tap Place Stock Order. This shop records who places each order.', code: 'badge_required' });
+        }
+
         const check = await checkPasscode(req, res, req.body && req.body.passcode);
         if (!check.ok) return;
 
@@ -359,8 +453,10 @@ router.post('/order/unlock', async (req, res) => {
             slug: k.company.slug,
             company_name: k.company.name,
             location_id: k.location.id,
-            device_id: k.device.id
+            device_id: k.device.id,
+            device_name: k.device.name
         };
+        if (badge) { claims.badge_id = badge.id; claims.badge_name = badge.name; }
         if (k.company.distributor_id) claims.distributor_id = k.company.distributor_id;
 
         const token = jwt.sign(claims, process.env.JWT_SECRET, { expiresIn: ORDER_TOKEN_SECONDS });
@@ -372,6 +468,7 @@ router.post('/order/unlock', async (req, res) => {
             location: { id: k.location.id, name: k.location.name },
             device: k.device.name,
             orderer_names: orderers,
+            orderer: badge ? badge.name : null,
             contact: { name: k.options.order_contact_name, email: k.options.order_contact_email },
             hide_pricing: moduleEnabled(k.company.settings, 'hide_pricing')
         });
@@ -429,6 +526,8 @@ router.get('/resolve', async (req, res) => {
         const k = req.kiosk;
         const raw = text(req.query.code, 128);
         if (!raw) return res.status(400).json({ error: 'Nothing was scanned.' });
+        // What the scan was for: taking stock out (the default) or receiving it in.
+        const receiving = req.query.mode === 'receive';
 
         if (looksLikeBadge(raw)) {
             const badge = await findBadge(k.company.id, raw);
@@ -473,7 +572,7 @@ router.get('/resolve', async (req, res) => {
             }
             const noted = await recordScanException({
                 companyId: k.company.id, locationId: k.location.id, raw,
-                context: 'kiosk', contextRef: k.device && k.device.id, intended: 'consume', actor
+                context: 'kiosk', contextRef: k.device && k.device.id, intended: receiving ? 'receive' : 'consume', actor
             });
             const onMaster = noted && noted.reason === 'not_in_catalog';
             return res.status(404).json({ kind: 'none', code: raw, noted: true,
@@ -517,33 +616,13 @@ router.post('/scan-out', async (req, res) => {
         if (!isValidUUID(sessionId)) return res.status(400).json({ error: 'This scan session is not valid. Start again.' });
 
         // Who is taking the stock.
-        let badge = null;
-        if (body.badge_code) {
-            badge = await findBadge(k.company.id, body.badge_code);
-            if (!badge) return res.status(400).json({ error: 'That ID badge is not recognised. See your manager.', code: 'bad_badge' });
-        } else if (k.options.require_badge) {
-            return res.status(400).json({ error: 'Scan your ID badge first.', code: 'badge_required' });
-        }
+        const who = await badgeFrom(req, res);
+        if (!who.ok) return;
+        const badge = who.badge;
 
-        // Basket: merge repeat scans of one product and check every line's shape
-        // before anything is written.
-        const rawItems = Array.isArray(body.items) ? body.items : [];
-        if (rawItems.length === 0) return res.status(400).json({ error: 'Scan at least one item first.' });
-        if (rawItems.length > MAX_LINES) return res.status(400).json({ error: `A session can hold up to ${MAX_LINES} items.` });
-
-        const lines = new Map();
-        for (const it of rawItems) {
-            const productId = it && it.product_id;
-            if (!isValidUUID(productId)) return res.status(400).json({ error: 'One of the scanned items is not valid. Start again.' });
-            const qty = Number(it.quantity);
-            if (!Number.isFinite(qty) || qty <= 0 || qty > MAX_QTY) {
-                return res.status(400).json({ error: `Quantity must be between 0 and ${MAX_QTY}.` });
-            }
-            const cur = lines.get(productId) || { product_id: productId, quantity: 0, scanned_barcode: null };
-            cur.quantity = round4(cur.quantity + qty);
-            if (!cur.scanned_barcode && it.scanned_barcode) cur.scanned_barcode = canonicalBarcode(text(it.scanned_barcode, 128)) || null;
-            lines.set(productId, cur);
-        }
+        const basket = readBasket(body.items);
+        if (basket.error) return res.status(400).json({ error: basket.error });
+        const lines = basket.lines;
 
         // Anything already posted under this session is a retry.
         const { data: already } = await supabaseAdmin
@@ -668,6 +747,171 @@ router.post('/scan-out', async (req, res) => {
     } catch (err) {
         console.error('Kiosk scan-out error:', err);
         res.status(500).json({ error: 'Could not record that. Nothing was lost on screen — try Confirm again.' });
+    }
+});
+
+// ============================================================
+// RECEIVING (per tablet, off until a manager switches it on)
+// ============================================================
+
+function receiveOff(res) {
+    return res.status(403).json({ error: 'Receiving is switched off on this tablet. Ask your manager.', code: 'receive_off' });
+}
+
+/** An order this tablet may receive: this company's, and for this shop or for no shop in particular. */
+function orderIsForThisShop(order, k) {
+    return !!order && (!order.location_id || order.location_id === k.location.id);
+}
+
+/**
+ * GET /receive/orders
+ * CHC orders on their way to this tablet's shop that still have something to
+ * arrive. No prices: the tablet only needs what is coming and how much.
+ */
+router.get('/receive/orders', async (req, res) => {
+    try {
+        const k = req.kiosk;
+        if (!receivingOn(k)) return receiveOff(res);
+        if (!receiveOrdersOn(k)) return res.json({ orders: [], orders_available: false });
+
+        const all = await receivingHelpers().listReceivable(k.company.id, { locationId: k.location.id, withUnassigned: true });
+        const orders = all
+            .filter(o => !o.fully_received && !o.closed_short)
+            .map(o => ({
+                id: o.id, order_number: o.order_number, po_number: o.po_number, status: o.status,
+                created_at: o.created_at, line_count: o.line_count,
+                ordered_total: o.ordered_total, received_total: o.received_total
+            }));
+        res.json({ orders, orders_available: true });
+    } catch (err) {
+        console.error('Kiosk receivable orders error:', err);
+        res.status(500).json({ error: 'Could not load the orders. Try again.' });
+    }
+});
+
+/**
+ * GET /receive/orders/:orderId
+ * One order's lines: what was ordered, what has arrived, what is still owed.
+ */
+router.get('/receive/orders/:orderId', async (req, res) => {
+    try {
+        const k = req.kiosk;
+        if (!receivingOn(k)) return receiveOff(res);
+        if (!receiveOrdersOn(k)) return res.status(403).json({ error: 'Receiving against orders is not switched on for this shop.' });
+
+        const out = await receivingHelpers().orderDetail(k.company.id, req.params.orderId);
+        if (out.status !== 200) return res.status(out.status).json(out.body);
+        // Another shop's order is not this tablet's to see.
+        if (!orderIsForThisShop(out.order, k)) return res.status(404).json({ error: 'Order not found.' });
+
+        const b = out.body;
+        res.json({
+            order: { id: b.order.id, order_number: b.order.order_number, po_number: b.order.po_number, status: b.order.status, created_at: b.order.created_at },
+            receivable: b.receivable,
+            lines: b.lines.map(l => ({
+                product_id: l.product_id, sku: l.sku, name: l.name,
+                quantity_ordered: l.quantity_ordered, quantity_received: l.quantity_received, remaining: l.remaining
+            }))
+        });
+    } catch (err) {
+        console.error('Kiosk order detail error:', err);
+        res.status(500).json({ error: 'Could not load that order. Try again.' });
+    }
+});
+
+/**
+ * POST /receive
+ * Body: { session_id (uuid), badge_code?, order_id?, items: [{ product_id, quantity, scanned_barcode? }] }
+ *
+ * With order_id, the basket is received against that CHC order through the
+ * store's receiving code, so the order shows what arrived and usage reports do
+ * not count the delivery twice. Without one (another supplier, a return from
+ * a job), each line is a plain `receive`. Either way every movement names the
+ * badge and the tablet. session_id makes a resend after a dropped connection
+ * safe: lines already received under it are reported as done, not repeated.
+ */
+router.post('/receive', async (req, res) => {
+    try {
+        const k = req.kiosk;
+        const body = req.body || {};
+        if (!receivingOn(k)) return receiveOff(res);
+
+        const sessionId = String(body.session_id || '');
+        if (!isValidUUID(sessionId)) return res.status(400).json({ error: 'This receiving session is not valid. Start again.' });
+
+        const who = await badgeFrom(req, res);
+        if (!who.ok) return;
+        const badge = who.badge;
+
+        const basket = readBasket(body.items);
+        if (basket.error) return res.status(400).json({ error: basket.error });
+        const lines = [...basket.lines.values()];
+
+        const { resolveLocation, postOneMovement } = inventoryHelpers();
+        // The full row: a shop that only stocks one category keeps that lock here too.
+        const location = await resolveLocation(k.company.id, k.location.id);
+        if (!location) return res.status(403).json({ error: 'This kiosk’s location is no longer active.' });
+
+        const actor = badge ? badge.name : `Kiosk — ${k.device.name}`;
+        const extra = { actor_type: 'kiosk', badge_id: badge ? badge.id : null, kiosk_device_id: k.device.id };
+        let results = [];
+        let orderNumber = null;
+
+        if (body.order_id) {
+            if (!receiveOrdersOn(k)) return res.status(403).json({ error: 'Receiving against orders is not switched on for this shop.' });
+            if (!isValidUUID(body.order_id)) return res.status(400).json({ error: 'That order is not valid. Pick it again.' });
+            const detail = await receivingHelpers().orderDetail(k.company.id, body.order_id);
+            if (detail.status !== 200 || !orderIsForThisShop(detail.order, k)) return res.status(404).json({ error: 'Order not found.' });
+
+            const out = await receivingHelpers().receiveLines({
+                companyId: k.company.id, orderId: body.order_id, location, actor,
+                settings: k.inventory, lines, postOneMovement, text,
+                movementExtra: extra, sessionId
+            });
+            if (out.status >= 400 && !Array.isArray(out.body.results)) return res.status(out.status).json(out.body);
+            orderNumber = out.body.order_number || null;
+            results = out.body.results.map(r => ({
+                product_id: r.product_id, ok: !!r.ok, duplicate: !!r.duplicate, error: r.ok ? undefined : r.error,
+                quantity: r.quantity, not_on_order: !!r.unexpected_item, over_received: !!r.over_received
+            }));
+        } else {
+            // A resend: what this basket already received is done.
+            const { data: already } = await supabaseAdmin
+                .from('stock_movements').select('product_id')
+                .eq('company_id', k.company.id).eq('source_doc_type', 'kiosk_receive').eq('source_doc_id', sessionId);
+            const done = new Set((already || []).map(r => r.product_id));
+
+            for (const line of lines) {
+                if (done.has(line.product_id)) { results.push({ product_id: line.product_id, ok: true, duplicate: true }); continue; }
+                const outcome = await postOneMovement({
+                    companyId: k.company.id, location, actor, settings: k.inventory,
+                    line: { product_id: line.product_id, movement_type: 'receive', quantity: line.quantity,
+                            scanned_barcode: line.scanned_barcode, reason: 'Received at kiosk (not on a CHC order)' },
+                    sourceDocType: 'kiosk_receive', sourceDocId: sessionId, extra
+                });
+                // The same basket arriving twice at once (migration 081's unique index).
+                if (!outcome.ok && outcome.code === '23505') { results.push({ product_id: line.product_id, ok: true, duplicate: true }); continue; }
+                results.push(outcome.ok
+                    ? { product_id: line.product_id, ok: true, quantity: line.quantity }
+                    : { product_id: line.product_id, ok: false, error: outcome.error || 'Could not receive this item. Try again.' });
+            }
+        }
+
+        const failed = results.filter(r => !r.ok);
+        const status = failed.length === 0 ? 201 : results.some(r => r.ok) ? 207 : 409;
+        const received = results.filter(r => r.ok).length;
+        res.status(status).json({
+            ok: failed.length === 0,
+            message: failed.length === 0
+                ? 'Received into stock. Thank you.'
+                : `${received} of ${results.length} items were received.`,
+            person: badge ? badge.name : null,
+            order_number: orderNumber,
+            results
+        });
+    } catch (err) {
+        console.error('Kiosk receive error:', err);
+        res.status(500).json({ error: 'Could not record that. Nothing was lost on screen — try Receive again.' });
     }
 });
 

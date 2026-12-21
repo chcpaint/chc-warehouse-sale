@@ -192,17 +192,39 @@ test('the order bar shows only when ordering is on AND a passcode is set', async
     assert.equal((await k('get', '/api/kiosk/session')).body.ordering, false, 'switched off');
 });
 
-test('a company that orders as signed-in individuals never gets the bar', async () => {
+test('a company that records who orders gets the bar, but only orders under a scanned ID badge', async () => {
     await seed({ settings: { users: { enabled: true }, activity: { enabled: true } } });
-    assert.equal((await k('get', '/api/kiosk/session')).body.ordering, false);
-    const r = await unlock();
-    assert.equal(r.status, 403);
-    assert.equal(r.body.code, 'individual_logins');
+    fake.db.kiosk_badges = [{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', company_id: CO, name: 'Nick Vo', trade: 'painter', badge_code: 'EMP-AB12CD', is_active: true }];
+    const s = (await k('get', '/api/kiosk/session')).body;
+    assert.equal(s.ordering, true);
+    assert.equal(s.order_needs_badge, true);
+
+    // No badge: refused before the passcode is even checked, so it costs no try.
+    const none = await unlock();
+    assert.equal(none.status, 400);
+    assert.equal(none.body.code, 'badge_required');
+    assert.equal(fake.db.kiosk_devices[0].order_fail_count || 0, 0);
+    const bad = await k('post', '/api/kiosk/order/unlock', { passcode: PASSCODE, badge_code: 'EMP-ZZZZZZ' });
+    assert.equal(bad.status, 400);
+
+    // With the badge: the order carries that person's name.
+    const ok = await k('post', '/api/kiosk/order/unlock', { passcode: PASSCODE, badge_code: 'EMP-AB12CD' });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(ok.body.orderer, 'Nick Vo');
+    const r = await store('post', '/api/store/assured/orders', ok.body.token, orderBody([{ product_id: P1, quantity: 1 }]));
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const order = fake.db.orders[fake.db.orders.length - 1];
+    assert.equal(order.placed_by_name, 'Nick Vo');
+    assert.equal(order.placed_by_group, 'Kiosk: Stock room tablet');
+    assert.equal(order.placed_by_user_id, null);
+
+    // The shared access code is still refused for such a company: only a named person orders.
+    const shared = jwt.sign({ type: 'company', company_id: CO, slug: 'assured', company_name: 'Assured Collision' }, process.env.JWT_SECRET);
+    const s2 = await store('post', '/api/store/assured/orders', shared, orderBody([{ product_id: P1, quantity: 1 }]));
+    assert.equal(s2.status, 403);
+    assert.equal(s2.body.individual_login_required, true);
 });
 
-// ==================================================================
-// Unlocking
-// ==================================================================
 test('the right passcode returns a short, narrow order session and what the screen needs', async () => {
     await seed({ locExtra: { orderer_names: ['Bav Mehan', 'Kartik Mehan'] } });
     const r = await unlock();
@@ -447,13 +469,14 @@ test('console: switch ordering on and off, and set the default contact', async (
     assert.match(off.body.message, /OFF/);
 });
 
-test('console: ordering cannot be switched on for a company that orders as individuals', async () => {
+test('console: ordering can be switched on for a company that records who orders, and says a badge is needed', async () => {
     await seed({ scanOut: { order_enabled: false }, settings: { users: { enabled: true }, activity: { enabled: true } } });
     const r = await request(adminApp()).put(`${A}/ordering`).send({ enabled: true });
-    assert.equal(r.status, 400);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
     const status = await request(adminApp()).get(A);
-    assert.equal(status.body.ordering.available, false);
-    assert.match(status.body.ordering.unavailable_reason, /signed-in individuals/);
+    assert.equal(status.body.ordering.available, true);
+    assert.equal(status.body.ordering.needs_badge, true);
+    assert.match(status.body.ordering.badge_note, /ID badge/);
 });
 
 test('console: setting a passcode replaces the old one, clears any lockout, and is never logged', async () => {

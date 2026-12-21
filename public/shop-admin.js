@@ -286,18 +286,19 @@
         const link = lastLink; lastLink = null;
         main().innerHTML = `
             <h4>Kiosks</h4>
-            <p class="sa-lead">A kiosk is a tablet at the paint cage or stock room. People scan their ID badge, then what they take, and stock comes off. Switch scanning out or ordering on or off for each tablet. ${orderReady ? '' : 'Ordering from tablets is set up by CHC; ask your rep to switch it on.'}</p>
+            <p class="sa-lead">A kiosk is a tablet at the paint cage or stock room. People scan their ID badge, then what they take, and stock comes off. Switch scanning out, ordering or receiving on or off for each tablet. ${orderReady ? '' : 'Ordering from tablets is set up by CHC; ask your rep to switch it on.'}${d.ordering && d.ordering.needs_badge && orderReady ? ' The tablet asks for an ID badge before ordering, so every order names who placed it.' : ''}</p>
             <div id="sa-flash">${msg ? note(msg[0], msg[1]) : ''}</div>
             ${link ? `<div class="sa-note info"><b>Open this link on the tablet now.</b> For safety it is not shown again; if it is lost, make a new link.<div class="sa-link">${esc(link)}</div><button class="sa-btn sm" id="sa-copy">Copy link</button></div>` : ''}
-            <div class="sa-scroll"><table class="sa-t"><thead><tr><th>Tablet</th><th>Shop</th><th>Last used</th><th>Scan out</th><th>Order</th><th></th></tr></thead><tbody>
+            <div class="sa-scroll"><table class="sa-t"><thead><tr><th>Tablet</th><th>Shop</th><th>Last used</th><th>Scan out</th><th>Order</th><th>Receive</th><th></th></tr></thead><tbody>
             ${devices.map(x => `<tr>
                 <td><b>${esc(x.name)}</b></td><td>${esc(x.location_name || '')}</td>
                 <td class="sa-muted">${x.last_seen_at ? esc(new Date(x.last_seen_at).toLocaleString()) : 'Not yet'}</td>
                 <td>${toggle(x.allow_scan, `data-dev="${x.id}" data-f="allow_scan"`, false, 'Scan out on ' + x.name)}</td>
                 <td>${toggle(x.allow_order && orderReady, `data-dev="${x.id}" data-f="allow_order"`, !orderReady, 'Ordering on ' + x.name)}</td>
+                <td>${toggle(!!x.allow_receive, `data-dev="${x.id}" data-f="allow_receive"`, false, 'Receiving on ' + x.name)}</td>
                 <td style="text-align:right;white-space:nowrap"><button class="sa-btn sm" data-relink="${x.id}" data-name="${esc(x.name)}">New link</button>
                     <button class="sa-btn sm dan" data-revoke="${x.id}" data-name="${esc(x.name)}">Switch off</button></td>
-            </tr>`).join('') || '<tr><td colspan="6" class="sa-muted">No tablets yet.</td></tr>'}
+            </tr>`).join('') || '<tr><td colspan="7" class="sa-muted">No tablets yet.</td></tr>'}
             </tbody></table></div>
             <form class="sa-card" id="sa-add-dev" style="margin-top:12px"><b>Add a tablet</b><div class="sa-row" style="margin-top:8px">
                 <input class="sa-in" id="sa-d-name" placeholder='Tablet name, e.g. "Paint room tablet"' required maxlength="60" style="flex:1 1 220px" aria-label="Tablet name">

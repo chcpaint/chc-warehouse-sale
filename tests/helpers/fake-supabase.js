@@ -105,7 +105,9 @@ const KNOWN_COLUMNS = {
         // Migration 054: order-passcode lockout.
         'order_fail_count', 'order_locked_until',
         // Migration 078: per-tablet switches.
-        'allow_scan', 'allow_order'
+        'allow_scan', 'allow_order',
+        // Migration 081: receiving at the tablet.
+        'allow_receive'
     ]),
     kiosk_order_access: new Set(['company_id', 'passcode_hash', 'changed_at', 'changed_by']),
     kiosk_badges: new Set([
@@ -129,7 +131,9 @@ const KNOWN_COLUMNS = {
         'id', 'company_id', 'order_id', 'location_id', 'product_id', 'sku', 'name',
         'quantity_received', 'quantity_ordered', 'unexpected_item', 'scanned_barcode',
         'movement_id', 'actor_label', 'actor_type', 'created_at',
-        'exception_type', 'exception_note'
+        'exception_type', 'exception_note',
+        // Migration 081: the kiosk basket a receipt came from.
+        'session_id'
     ]),
     // Migration 069: a manager or admin correcting a count or a delivery.
     inventory_corrections: new Set([
@@ -618,9 +622,10 @@ function createFakeSupabase(seed = {}) {
         // basket can post a given product only once, even if the same request
         // arrives twice at the same instant. Checked before the trigger below,
         // because a unique violation rolls the whole insert back.
-        if (table === 'stock_movements' && row.source_doc_type === 'kiosk_scan') {
+        // ...and uq_stock_movements_kiosk_receive (migration 081), the same for kiosk receipts.
+        if (table === 'stock_movements' && (row.source_doc_type === 'kiosk_scan' || row.source_doc_type === 'kiosk_receive')) {
             const clash = (db.stock_movements || []).find(m =>
-                m.source_doc_type === 'kiosk_scan' && m.company_id === row.company_id &&
+                m.source_doc_type === row.source_doc_type && m.company_id === row.company_id &&
                 m.source_doc_id === row.source_doc_id && m.product_id === row.product_id);
             if (clash) { const e = new Error('duplicate key value violates unique constraint'); e.code = '23505'; throw e; }
         }
