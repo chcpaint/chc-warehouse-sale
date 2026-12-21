@@ -8648,8 +8648,9 @@
         }
 
         try {
-            const resp = await adminFetch(`/companies/${companyId}/products?includeInactive=true&limit=5000`);
+            const resp = await adminFetch(`/companies/${companyId}/products?includeInactive=true&limit=20000`);
             const data = await resp.json();
+            if (!resp.ok) throw new Error(data.error || 'Failed to load.');
             productState.all = data.products || [];
             productState.selected = new Set();
             document.getElementById('select-all-products').checked = false;
@@ -8660,7 +8661,7 @@
 
             applyProductFilters();
         } catch (err) {
-            tbody.innerHTML = '<tr><td colspan="8" class="px-4 py-8 text-center text-red-400">Failed to load.</td></tr>';
+            tbody.innerHTML = `<tr><td colspan="9" class="px-4 py-8 text-center text-red-500">Could not load this company\u2019s products: ${esc(err.message || 'try again')}.</td></tr>`;
         }
     }
 
@@ -8727,11 +8728,22 @@
         applyProductFilters();
     }
 
-    function renderProductsTable() {
-        const tbody = document.getElementById('products-tbody');
-        const products = productState.filtered;
+    // A big catalogue (Leons has 8,000+ items) is drawn 500 rows at a time so the
+    // screen stays quick; filters and search always cover every item.
+    const PRODUCT_ROWS_STEP = 500;
 
-        if (products.length === 0) {
+    function showMoreProducts() {
+        productState.showRows = (productState.showRows || PRODUCT_ROWS_STEP) + PRODUCT_ROWS_STEP;
+        renderProductsTable(true);
+    }
+
+    function renderProductsTable(keepRows) {
+        const tbody = document.getElementById('products-tbody');
+        if (!keepRows) productState.showRows = PRODUCT_ROWS_STEP;
+        const all = productState.filtered;
+        const products = all.slice(0, productState.showRows || PRODUCT_ROWS_STEP);
+
+        if (all.length === 0) {
             tbody.innerHTML = '<tr><td colspan="9" class="px-4 py-8 text-center text-gray-400">No products match your filters.</td></tr>';
             return;
         }
@@ -8762,7 +8774,11 @@
                     </button>
                 </td>
             </tr>
-        `).join('');
+        `).join('') + (all.length > products.length ? `
+            <tr><td colspan="9" class="px-4 py-4 text-center text-sm text-gray-500">
+                Showing the first ${products.length.toLocaleString()} of ${all.length.toLocaleString()}. Search or pick a brand to narrow it, or
+                <button onclick="showMoreProducts()" class="text-blue-600 hover:text-blue-800 font-semibold">show ${Math.min(PRODUCT_ROWS_STEP, all.length - products.length)} more</button>.
+            </td></tr>` : '');
     }
 
     /**
@@ -8797,7 +8813,7 @@
             if (!resp.ok) { alert(data.error || 'That barcode could not be saved.'); return; }
             p.barcode = value || null;
             p.barcode_is_internal = false;
-            renderProductsTable();
+            renderProductsTable(true);
         } catch (err) {
             console.error('Barcode save failed:', err);
             alert('That barcode could not be saved. Check the connection and try again.');
@@ -8827,14 +8843,14 @@
         if (checked) {
             productState.filtered.forEach(p => productState.selected.add(p.id));
         }
-        renderProductsTable();
+        renderProductsTable(true);
         updateBulkBar();
     }
 
     function clearProductSelection() {
         productState.selected = new Set();
         document.getElementById('select-all-products').checked = false;
-        renderProductsTable();
+        renderProductsTable(true);
         updateBulkBar();
     }
 

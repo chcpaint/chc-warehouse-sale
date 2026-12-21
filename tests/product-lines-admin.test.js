@@ -109,6 +109,33 @@ test('Products screen: choosing a line lists its items; a plain brand is still e
     assert.deepEqual(await skus('brand=3M'), ['MMM1']);
 });
 
+test('Products screen: a catalogue over 1,000 items comes back whole, PPG and EHP included', async () => {
+    const products = [];
+    for (let i = 0; i < 1990; i++) products.push(prod({ brand: i < 1000 ? '3M' : 'Norton', name: `Item ${String(i).padStart(4, '0')}`, sku: `X${i}` }));
+    products.push(prod({ brand: 'PPG', name: 'EHP White 2L', sku: 'T400' }));
+    products.push(prod({ brand: 'PPG', name: 'EHP Performance Clearcoat Ga', sku: 'EC530', is_active: false }));
+    fake = createFakeSupabase({
+        companies: [{ id: CO, name: 'CHC Test', slug: 'chc-test', is_active: true, settings: {} }],
+        products,
+        product_barcodes: [{ id: uuid(), product_id: products[1990].id, barcode: '5025427725430', is_primary: true, is_internal: false }]
+    });
+    fake.db.__maxRows = 1000;   // behave like the real database: 1,000 rows per request
+
+    const res = await request(adminApp()).get(`/api/admin/companies/${CO}/products?includeInactive=true&limit=20000`);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.products.length, 1992, 'every item, not the first 1,000');
+    assert.equal(new Set(res.body.products.map(p => p.id)).size, 1992, 'no item twice');
+    const t400 = res.body.products.find(p => p.sku === 'T400');
+    assert.ok(t400, 'T400 is listed');
+    assert.equal(t400.barcode, '5025427725430', 'its barcode is joined even past row 1,000');
+    assert.ok(res.body.products.find(p => p.sku === 'EC530'), 'inactive items too, when asked');
+
+    // An ordinary page is still an ordinary page.
+    const one = await request(adminApp()).get(`/api/admin/companies/${CO}/products?limit=50&page=2`);
+    assert.equal(one.body.products.length, 50);
+    assert.equal(one.body.products[0].sku, 'X50');
+});
+
 test('Item Library: searching a line filter returns only that line', async () => {
     seed();
     const res = await request(libApp()).get(`/api/admin/companies/${CO}/library?lines=EHP`);

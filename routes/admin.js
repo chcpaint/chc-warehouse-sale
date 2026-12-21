@@ -1062,51 +1062,70 @@ router.put('/companies/:companyId/orders/:orderId/followup-invoice/waive', requi
 // CATALOG / PRODUCT MANAGEMENT
 // ============================================================
 
+// The database hands back at most 1,000 rows per select, whatever limit is
+// asked for. The Products screen asks for a whole catalogue at once, so a
+// single select silently stopped at row 1,000 (sorted by brand): for every
+// customer with more than 1,000 items, PPG / EHP and every brand after it
+// were simply missing. Read in pages of 1,000 instead, up to this many.
+const ADMIN_PRODUCTS_MAX = 20000;
+const DB_PAGE = 1000;
+const BARCODE_BATCH = 200;   // ids per .in() so the request URL stays short
+
 /**
  * GET /api/admin/companies/:companyId/products
  */
 router.get('/companies/:companyId/products', requireCompanyAccess, async (req, res) => {
     try {
         const { page = 1, limit = 100, brand, category, search, includeInactive } = req.query;
+        const want = Math.min(ADMIN_PRODUCTS_MAX, Math.max(1, parseInt(limit) || 100));
+        const offset = (Math.max(1, parseInt(page) || 1) - 1) * want;
 
-        let query = supabaseAdmin
-            .from('products')
-            .select('*', { count: 'exact' })
-            .eq('company_id', req.params.companyId)
-            .order('brand')
-            .order('name');
+        const build = () => {
+            let query = supabaseAdmin
+                .from('products')
+                .select('*', { count: 'exact' })
+                .eq('company_id', req.params.companyId)
+                .order('brand')
+                .order('name')
+                // A tie-breaker, so paging through equal brand+name never skips or repeats a row.
+                .order('id');
+            if (!includeInactive) query = query.eq('is_active', true);
+            // EHP / OneChoice / Shopline are product lines filed under another brand (PPG):
+            // choosing one shows every item in the line, as it does on the storefront.
+            if (brand) query = applyBrandFilter(query, brand);
+            if (category) query = query.eq('category', category);
+            const term = searchTerm(search);
+            if (term) query = query.or(`name.ilike.%${term}%,sku.ilike.%${term}%`);
+            return query;
+        };
 
-        if (!includeInactive) query = query.eq('is_active', true);
-        // EHP / OneChoice / Shopline are product lines filed under another brand (PPG):
-        // choosing one shows every item in the line, as it does on the storefront.
-        if (brand) query = applyBrandFilter(query, brand);
-        if (category) query = query.eq('category', category);
-        const term = searchTerm(search);
-        if (term) query = query.or(`name.ilike.%${term}%,sku.ilike.%${term}%`);
-
-        const offset = (parseInt(page) - 1) * parseInt(limit);
-        query = query.range(offset, offset + parseInt(limit) - 1);
-
-        const { data, error, count } = await query;
-        if (error) throw error;
+        const products = [];
+        let count = null;
+        for (let from = offset; from < offset + want; from += DB_PAGE) {
+            const to = Math.min(from + DB_PAGE, offset + want) - 1;
+            const { data, error, count: c } = await build().range(from, to);
+            if (error) throw error;
+            if (count === null) count = c;
+            products.push(...(data || []));
+            if (!data || data.length < to - from + 1) break;
+        }
 
         // Barcodes live in their own table because one product can carry
         // several (a manufacturer code and an inner-pack code, or one we
-        // generated). They were never joined here, so the catalogue screen
-        // could not show a barcode and nobody could tell which items were
-        // ready to scan. Fetched separately rather than embedded so a failure
+        // generated). Fetched separately rather than embedded so a failure
         // to read them degrades to "no barcode shown" instead of failing the
         // whole catalogue.
-        const products = data || [];
         if (products.length) {
-            const { data: codes } = await supabaseAdmin
-                .from('product_barcodes')
-                .select('product_id, barcode, symbology, is_primary, is_internal')
-                .in('product_id', products.map(p => p.id));
             const byProduct = new Map();
-            for (const c of codes || []) {
-                if (!byProduct.has(c.product_id)) byProduct.set(c.product_id, []);
-                byProduct.get(c.product_id).push(c);
+            for (let i = 0; i < products.length; i += BARCODE_BATCH) {
+                const { data: codes } = await supabaseAdmin
+                    .from('product_barcodes')
+                    .select('product_id, barcode, symbology, is_primary, is_internal')
+                    .in('product_id', products.slice(i, i + BARCODE_BATCH).map(p => p.id));
+                for (const c of codes || []) {
+                    if (!byProduct.has(c.product_id)) byProduct.set(c.product_id, []);
+                    byProduct.get(c.product_id).push(c);
+                }
             }
             for (const p of products) {
                 const list = byProduct.get(p.id) || [];
@@ -1117,7 +1136,7 @@ router.get('/companies/:companyId/products', requireCompanyAccess, async (req, r
             }
         }
 
-        res.json({ products, total: count, page: parseInt(page), limit: parseInt(limit) });
+        res.json({ products, total: count, page: parseInt(page) || 1, limit: want });
 
     } catch (err) {
         console.error('Admin products error:', err);
